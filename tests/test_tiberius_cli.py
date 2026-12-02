@@ -96,6 +96,29 @@ def test_cli_probe_and_extract(tmp_path, capsys, monkeypatch):
     assert out["added"] == 2  # one user_pref statement + one project statement
 
 
+def test_cli_probe_top_caps_results(tmp_path, capsys):
+    """probe honors --top; without it the default cap (10) applies, so a high-degree
+    entity cannot dump an unbounded list into the caller's context."""
+    db = str(tmp_path / "m.db")
+    for i in range(12):
+        _run(capsys, "--db", db, "add", f"Deploy job {i} runs Docker on builder host {i}.")
+
+    out = _run(capsys, "--db", db, "probe", "Docker", "--top", "3")
+    assert out["count"] == 3
+
+    out = _run(capsys, "--db", db, "probe", "Docker")
+    assert out["count"] == 10  # default cap, same as before --top existed
+
+
+def test_cli_related_top_caps_results(tmp_path, capsys):
+    db = str(tmp_path / "m.db")
+    for i in range(12):
+        _run(capsys, "--db", db, "add", f"Deploy job {i} runs Docker on builder host {i}.")
+
+    out = _run(capsys, "--db", db, "related", "Docker", "--top", "4")
+    assert out["count"] == 4
+
+
 def test_cli_add_reports_possible_duplicates(tmp_path, capsys):
     db = str(tmp_path / "m.db")
     _run(capsys, "--db", db, "add", "The deploy pipeline uses Docker on the build host.")
