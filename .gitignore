@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 opencode/node_modules/
+pi/node_modules/
 build/
 *.egg-info/
 # local memory stores live outside the repo; guard against a stray DB

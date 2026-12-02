@@ -11,12 +11,13 @@ AGENTS.md lists the hard invariants; this file explains them.
 | `holographic.py` | HRR math: phase-encoded vectors, bind/unbind/bundle, blob (de)serialization | numpy (optional) |
 | `store.py` | SQLite schema, `MemoryStore` (shared connection), entity extraction/resolution, `extract_statements` | stdlib only |
 | `retrieval.py` | `FactRetriever`: search (with `categories`/`exclude_category`/`origin` pool filters) / probe (single entity or N-entity union via `entities`) / related / reason / contradict; cross-store read-only merge for search/probe (`docs/cross-store.md`) | store, holographic |
-| `brief.py` | `brief()`: token-budgeted context pack — search ∪ probe, dedupe, tiered rank, budget fill; harness-free, wrapped by the CLI subcommand, the OpenCode tool, and the Hermes provider action | store, retrieval |
-| `drift.py` | `drift()`: two-sided plan/state pack — exact tag+entity plan query, recency-ranked state window, overlap-coefficient echo markers; harness-free, wrapped by the CLI subcommand, the OpenCode tool, and the Hermes provider action | store, retrieval, brief |
+| `brief.py` | `brief()`: token-budgeted context pack — search ∪ probe, dedupe, tiered rank, budget fill; harness-free, wrapped by the CLI subcommand, the OpenCode tool, the Pi tool, and the Hermes provider action | store, retrieval |
+| `drift.py` | `drift()`: two-sided plan/state pack — exact tag+entity plan query, recency-ranked state window, overlap-coefficient echo markers; harness-free, wrapped by the CLI subcommand, the OpenCode tool, the Pi tool, and the Hermes provider action | store, retrieval, brief |
 | `dream.py` | `DreamQueue`: the dream mark store — a dedicated SQLite file (never the memory store, never loose files): idempotent mark upsert, pending/done lifecycle, SQL retention; `compose_target()` composes the pass's focus set from existing primitives (`docs/dreaming.md`) | stdlib only (drift/retrieval passed in, lazy import) |
 | `provider.py` | Hermes `MemoryProvider` adapter (in-process) | Hermes core + all of the above |
 | `cli.py` | Harness-agnostic JSON CLI (subprocess surface for any harness) | store, retrieval |
 | `opencode/index.ts` | OpenCode V2 plugin: subprocess wrapper around `cli.py` | node, `cli.py` |
+| `pi/index.ts` | Pi extension: subprocess wrapper around `cli.py`, plus per-run system-prompt section injection and native skill indexing | node, `cli.py` |
 | `eval/` | Golden-query recall harness (CI-safe synthetic fixture) | store, retrieval |
 
 The core (`store` / `retrieval` / `holographic`) imports **no** harness. That
@@ -389,6 +390,43 @@ the untested assumptions):
   directories under `~/.config/opencode/plugins/` are auto-discovered and
   hot-reloaded on file change.
 
+**Pi (`pi/index.ts`).** Native extension (pi ≥ 1.7); every operation shells
+out to `cli.py` (the core never runs inside the node process).
+**Runtime-verified against live pi 1.7.0 (2026-11-30)** — tool registration,
+per-run section injection (the model quoted back the injected `tiberius`
+section verbatim, sourced from a real CLI search over a real store), and
+graceful degradation with a missing engine observed end-to-end.
+
+The same operation surface as the OpenCode plugin (18 tools, `--origin pi`
+on writes), plus: skill catalog (same `skillDirs`/`skillsTop`/`skillsFloor`
+semantics), and two pi-specific integrations:
+
+- **Section-based injection.** Instead of rewriting the system prompt, the
+  extension sets `systemPromptOptions.sections["tiberius"]` on
+  `before_agent_start` — pi diffs section changes against what the model
+  already has and patches only the delta, so the cached prefix survives.
+  The section is cumulative per session (facts as they become relevant,
+  skills as they enter); it is re-applied on *every* user run — a run that
+  skips the apply (e.g. a deduped repeat prompt) makes pi drop the section.
+  `injectPerTurn: false` gives the one-shot first-run push.
+- **Native skill indexing.** `resources_discover` returns
+  `{ skillPaths: skillDirs }`, so pi's built-in skill system indexes the
+  catalog alongside the store-backed one (`memory_skill_search` /
+  `memory_skill_load` stay the catalog-aware channels).
+
+Lifecycle mapping vs. the OpenCode hooks: session start ≈
+`session_start` (skill-sync + floor); per-run injection ≈ `context` hook
+(`before_agent_start`, user messages only); settle extraction ≈
+`event` hook (`agent_settled` — pi's final-idle signal, so no re-settle
+on retries/continuations) feeding `extract` on stdin; shutdown kills
+in-flight engine children. Engine children spawn `detached` (own process
+group) and are killed *as a group* on shutdown/teardown — a non-detached
+kill of an `sh -c`-style engine orphans the grandchild, which keeps the
+stdout pipe open and wedges the call until its own timeout. `TIBERIUS_PI_DEBUG=1`
+logs the best-effort paths (injection/sync/feedback/dream) to pi's console.
+Options: `~/.tiberius/pi.json` (all keys optional) + env overrides
+`TIBERIUS_DB` / `TIBERIUS_ENGINE` / `TIBERIUS_DREAM_DB`.
+
 ## Tests and eval
 
 - **Core** (`test_tiberius_store` / `_retrieval` / `_cli`): run anywhere,
@@ -408,7 +446,8 @@ the untested assumptions):
   moves these numbers is a regression until proven otherwise.**
 
 CI runs the core suite + fixture eval on every push (job `tests`), plus a
-`plugin` job for the OpenCode adapter (`npm ci`, typecheck, unit tests);
+`plugin` job for the OpenCode adapter (`npm ci`, typecheck, unit tests) and a
+`pi` job for the Pi extension (same triad);
 the release workflow publishes on `vX.Y.Z` tags.
 
 ## Pitfalls for the next agent
@@ -427,8 +466,9 @@ the release workflow publishes on `vX.Y.Z` tags.
    you rename internals, the provider tests break by design — that coupling
    is intentional (it pins the config-load path).
 5. **Version lives in three places** (`pyproject.toml`, `plugin.yaml`,
-   `opencode/package.json`) — plus the root of `opencode/package-lock.json`.
-   Bump all at release time.
+   `opencode/package.json`) — plus the roots of `opencode/package-lock.json`
+   and `pi/package.json` + `pi/package-lock.json` (the extensions mirror the
+   core version). Bump all at release time.
 6. **WAL fallback:** some filesystems (NFS, overlay) don't support WAL;
    `_connect` falls back to DELETE journal. Don't 'fix' the fallback away.
 7. **FTS is external-content**: delete/insert triggers are part of the

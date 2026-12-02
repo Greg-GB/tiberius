@@ -46,7 +46,8 @@ projects, and tools. Nothing leaves the machine.
   facts that dilute generic queries (`docs/search-categories.md`). The same
   actions — plus `probe` / `related` / `reason` / `list` — take `origin` /
   `exclude_origin` to filter by writer (the provider's profile:session tag,
-  `cli`, `skill-sync`, `opencode`); `stats` shows the per-origin breakdown
+  `cli`, `skill-sync`, `opencode`, `pi`); `stats` shows the per-origin
+  breakdown
   and rows carry the field for audit (`docs/provenance.md`).
 - **Conflicting recall:** if recalled facts disagree about the same thing,
   don't silently pick the higher-ranked one — ask which is current, then
@@ -76,11 +77,13 @@ projects, and tools. Nothing leaves the machine.
 - A ranked skill block (a trust floor at session start, plus skills for the
   current turn) is a curated shortlist: load a skill's body before following
   it — the description is a teaser, the body is authoritative.
-- With `memory_skill_search` / `memory_skill_load` (OpenCode, `skillDirs`
+- With `memory_skill_search` / `memory_skill_load` (OpenCode / Pi, `skillDirs`
   set): search the catalog with a short query when the block has no match,
   then load the skill by id before acting on it.
 - Without those tools (e.g. Hermes): the same block is loaded with the
-  harness's native skill loader (`skill_view`).
+  harness's native skill loader (`skill_view`). In Pi with `skillDirs` set the
+  catalog dirs are also indexed by the native skill system — the built-in
+  skill discovery finds them alongside these tools.
 - Loading a skill records usage automatically (session-end feedback) —
   often-loaded skills rise in the ranking; no manual rating needed.
 

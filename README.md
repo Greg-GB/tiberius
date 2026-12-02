@@ -12,7 +12,7 @@ engine locally against its own DB file.
 
 Tiberius is a fork of [hermes-plugin-holographic](https://github.com/NousResearch/hermes-plugin-holographic)
 (Nous Research, MIT) — the HRR core is kept, but it is decoupled from a single harness: it runs
-in-process under Hermes, and over a local CLI under OpenCode (and any other harness). The original
+in-process under Hermes, and over a local CLI under OpenCode and Pi (and any other harness). The original
 repo is archived; the upstream project continues at
 [itpartypattaya/hermes-plugin-holographic](https://github.com/itpartypattaya/hermes-plugin-holographic).
 See [What's changed](#whats-changed-vs-upstream).
@@ -33,8 +33,9 @@ on before you trust it with your data.
 - **Free.** MIT-licensed, stdlib-only core (NumPy optional), nothing to bill per token or
   per seat.
 - **Multiple harnesses, one memory model.** A single harness-agnostic core with one thin
-  adapter per harness (Hermes in-process, OpenCode native plugin, anything else over a local
-  CLI). Each harness keeps its own DB file — there is no central memory server to point
+  adapter per harness (Hermes in-process, OpenCode native plugin, Pi native extension,
+  anything else over a local CLI). Each harness keeps its own DB file — there is no central
+  memory server to point
   containers at.
 - **A real retrieval bug fixed.** The upstream HRR algebra could not compose queries across
   entities (see [What's changed](#whats-changed-vs-upstream)); that fix plus a
@@ -53,6 +54,7 @@ flowchart LR
     subgraph H["Harnesses — each machine/container runs its own local copy"]
         HM["Hermes"]
         OC["OpenCode"]
+        PI["Pi"]
         OT["anything else"]
     end
     A["adapter — in-process plugin (Hermes) or local JSON CLI (all others)"]
@@ -82,6 +84,7 @@ Files:
 - `provider.py` — Hermes `MemoryProvider` adapter (in-process plugin)
 - `cli.py` — generic entrypoint for every other harness (`python3 -m tiberius.cli`)
 - `opencode/` — native OpenCode V2 TypeScript plugin (wraps the CLI locally)
+- `pi/` — native Pi extension (wraps the CLI locally; per-run system-prompt section injection, native skill indexing)
 - `eval/` — golden-query recall harness (19 queries over a committed synthetic fixture; CI runs it on every push)
 
 ## What's changed vs upstream
@@ -95,7 +98,9 @@ Files:
   harness (stdlib-only fallbacks; numpy optional).
 - **Harness adapters**: `provider.py` (Hermes, in-process), `cli.py` (generic JSON CLI),
   `opencode/` (native OpenCode V2 plugin with per-turn context injection — on by default —
-  and session-end extraction).
+  and session-end extraction), `pi/` (native Pi extension: the same surface, plus
+  per-run system-prompt section injection and native skill indexing).
+
 - **Operation parity**: every adapter exposes the same recall surface
   (search / probe / show / entities / drift / related / reason) and the
   same write surface (`add`, `add_batch`, `update`, `remove`, `supersede`,
@@ -276,6 +281,7 @@ nothing to install or provision. Where it lives:
 |---------|------------------|----------|
 | Hermes | `$HERMES_HOME/tiberius_store.db` | `plugins.tiberius.db_path` in `config.yaml` |
 | OpenCode | `~/.tiberius/memory.db` | `options.db` in `opencode.json` |
+| Pi | `~/.tiberius/memory.db` | `db` in `~/.tiberius/pi.json` (or `TIBERIUS_DB`) |
 
 When skill sync is enabled (either harness's skill option), the same file also
 holds one `skill`-category fact per `SKILL.md` — it moves, backs up, and
@@ -452,6 +458,147 @@ python process holding the DB write-lock.
 ```bash
 cd opencode && npm ci && npm run typecheck && npm test
 ```
+
+## Pi (native extension)
+
+`pi/index.ts` is a native [Pi](https://github.com/earendil-works/pi) extension. Every
+operation shells out to the Python CLI in a local subprocess — the core never runs
+inside the node process, and nothing crosses the network. **Runtime-verified against
+live pi 1.7.0**: tool registration, per-run section injection, and extraction were
+observed working end-to-end (the model quoted back the injected `tiberius` section
+verbatim, sourced from a real CLI search over a real store).
+
+### Install
+
+```bash
+# 1. get the repo — it must live on the same host/container as pi
+git clone https://github.com/Greg-GB/tiberius /opt/tiberius
+
+# 2. install the extension's dependencies (the pi runtime types + typebox;
+#    at runtime pi resolves its own modules, this is what makes the
+#    extension loadable and typecheckable)
+cd /opt/tiberius/pi && npm install
+
+# 3. python3 with stdlib sqlite3 (see [Prerequisites](#prerequisites))
+python3 -c "import sqlite3; print(sqlite3.sqlite_version)"
+
+# optional: HRR reranking (the engine degrades to keyword mode without it)
+pip install numpy
+```
+
+Smoke-test the engine directly before wiring the extension (the repo's parent
+must be on `PYTHONPATH` — the same requirement the `pythonpath` option
+handles):
+
+```bash
+PYTHONPATH=/opt python3 -m tiberius.cli --db /opt/tiberius/memory.db add "tiberius smoke test"
+PYTHONPATH=/opt python3 -m tiberius.cli --db /opt/tiberius/memory.db search "smoke"
+```
+
+Then register the extension — either in pi's settings (`~/.pi/agent/settings.json`)
+or per-invocation:
+
+```jsonc
+// ~/.pi/agent/settings.json
+{
+  "extensions": ["/opt/tiberius/pi"]   // the directory (its package.json points at index.ts)
+}
+```
+
+```bash
+pi -e /opt/tiberius/pi/index.ts        # per-session, no settings change
+```
+
+### Options
+
+Options are read from `~/.tiberius/pi.json` (all keys optional), with environment
+overrides `TIBERIUS_DB` / `TIBERIUS_ENGINE` / `TIBERIUS_DREAM_DB` winning over the
+file. A `$HERMES_HOME` placeholder in paths expands from the environment.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `db` | `~/.tiberius/memory.db` | SQLite database file (created on first use) |
+| `engine` | `["python3", "-m", "tiberius.cli"]` | argv used to launch the engine (JSON array) |
+| `pythonpath` | inherited from the environment | `PYTHONPATH` for the engine; set it to the repo parent so `python3 -m tiberius.cli` resolves |
+| `injectPerTurn` | `true` | per-run injection (default): each new user message is searched and newly relevant facts (up to 3 per run, deduped per session) are added to a cumulative `tiberius` system-prompt section. Set `false` for a one-shot first-run push of the top `injectTop` facts |
+| `injectTop` | `4` | facts pushed by the one-shot mode (`injectPerTurn: false`) |
+| `skillDirs` | unset | directories of `<skill-name>/SKILL.md` subdirs — a skill catalog. When set: `skill-sync` at session start, a trust-floor skill block on the first run, a per-run ranked skill search, two extra tools (`memory_skill_search` / `memory_skill_load`), and the dirs are handed to pi's native skill discovery. Unset: zero behavior change |
+| `skillsTop` | `3` (when `skillDirs` set) | per-run skill search top-k (new skills only — deduped per session, shared with the floor) |
+| `skillsFloor` | `2` (when `skillDirs` set) | first-run skill block: top-N catalog skills by trust |
+| `dreamDb` | unset | dream mark store path (the engine's default is `$HERMES_HOME/dream.db`) — when set: the settled handler records salient failures (repeated tool errors, user corrections) as `dream mark` engine calls (`docs/dreaming.md`). Unset: zero behavior change (no marks) |
+
+Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
+(injection, sync, feedback, dream marks) to pi's console when they fail.
+
+### What the agent gets
+
+- **Eighteen tools**: `memory_search` / `memory_brief` / `memory_drift` /
+  `memory_probe` / `memory_show` / `memory_entities` / `memory_related` /
+  `memory_reason` / `memory_add` / `memory_add_batch` /
+  `memory_feedback` / `memory_update` / `memory_remove` / `memory_list` /
+  `memory_stats` / `memory_checkpoint` / `memory_supersede` / `memory_merge` —
+  the same operation surface as the OpenCode plugin and the Hermes provider
+  (`brief` and `drift` are among its `fact_store` actions). Writes are stamped
+  `--origin pi` for provenance (`docs/provenance.md`).
+- **Skill catalog** (with `skillDirs` set — otherwise zero behavior change):
+  skills are synced into the store as facts (`skill-sync` at session start),
+  injected as a ranked block (trust floor on the first run, top-k for the
+  current run), loadable by body with `memory_skill_load`, and indexed by pi's
+  **native skill system** (`resources_discover` contributes the dirs) — so pi's
+  built-in skill discovery finds them too. Loading a skill records usage
+  feedback, so often-used skills rise in trust.
+- **Context injection**: by default, each new user message is searched and
+  newly relevant facts are appended to a cumulative `tiberius`
+  system-prompt **section** — pi diffs sections against what the model already
+  has and patches only the delta, so the cached prompt prefix survives (the
+  cache-friendly path, vs. replacing the whole system prompt each turn). Set
+  `injectPerTurn: false` for the one-shot variant: the top `injectTop` facts
+  for the session's first message, then the tools.
+- **Settle extraction**: when the agent settles (pi's final-idle signal),
+  statements like "I prefer X" / "the project uses Y" are regex-extracted from
+  the new user messages. Idempotent — facts dedupe on exact content, so
+  re-running per settled turn is safe. The same pass records skill-usage
+  feedback (`feedback <id> helpful`, once per skill per session) and — with
+  `dreamDb` set — dream marks for salient failures.
+- **A usage skill**: `skills/tiberius-usage/SKILL.md` teaches the agent how to
+  recall, store, and rate facts well. Add the repo's `skills/` dir to pi's
+  skill discovery (settings `skills` list) if you want it auto-loaded.
+
+### Data and persistence
+
+The store is a single SQLite file (WAL mode) at the `db` option (default
+`~/.tiberius/memory.db`). **Put it on persistent storage** —
+if the file lives on ephemeral container storage, memory dies with the
+container. Multiple agents on the same host may share one file: SQLite
+serializes writers behind a 10s busy timeout.
+
+### Failure modes
+
+Memory must never break model dispatch: every engine call is time-boxed (30s
+for tools, 10s for injection) and caught. Tool calls return `{"error": ...}`
+when the engine fails (including the CLI's own structured errors, e.g.
+feedback on an unknown `fact_id`); injection and extraction simply skip. The
+engine spawns as its own process group, and in-flight children are killed
+(whole group) on session shutdown or extension teardown, so a quit can't
+leave a python process holding the DB write-lock.
+
+### Uninstall
+
+1. Remove the extension from pi's settings (or stop passing `-e`). The agent
+   loses the `memory_*` tools and the `tiberius` section on the next session.
+2. Optionally delete the repo clone (e.g. `rm -rf /opt/tiberius`).
+3. **The database stays.** Uninstalling only stops the agent reading and
+   writing — the file at the `db` option (default `~/.tiberius/memory.db`) is
+   untouched. Keep it as a backup, or delete it if you want the memory gone.
+
+### Development
+
+```bash
+cd pi && npm ci && npm run typecheck && npm test
+```
+
+The tests run a fake engine (`tests/fake-engine.mjs`) that mimics the CLI's
+output contract with deterministic fixtures — no Python, no DB, no network.
 
 ## Any other harness
 

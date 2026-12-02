@@ -43,8 +43,10 @@ same PR.
 
 `store.py` / `retrieval.py` / `holographic.py` are the harness-agnostic core
 (stdlib + optional numpy). `provider.py` is the in-process Hermes adapter,
-`cli.py` the generic JSON entrypoint, and `opencode/` a native OpenCode V2
-plugin that shells out to the CLI locally. Keep the core free of harness
+`cli.py` the generic JSON entrypoint, `opencode/` a native OpenCode V2
+plugin that shells out to the CLI locally, and `pi/` a native Pi extension
+that does the same (plus per-run system-prompt section injection and native
+skill indexing). Keep the core free of harness
 imports — that decoupling is the point of the repo. Note: fact vectors are
 lossy HRR *bundles*; composition happens in the SQL entity graph, HRR only
 ranks within the composed set. Don't "fix" retrieval by unbinding from a
@@ -68,9 +70,10 @@ commits — this repo has no `Co-authored-by:` trailer convention.
   (`.github/workflows/release.yml`) — no UI clicks. Release notes act as
   the changelog; there is no separate CHANGELOG file.
 - Bump the version in **all** places together at release time — one semantic
-  version across four files: `pyproject.toml`, `plugin.yaml`,
-  `opencode/package.json`, and `opencode/package-lock.json` (two spots in
-  the lockfile: the top-level `version` and the `packages."."` entry). The
+  version across six files: `pyproject.toml`, `plugin.yaml`,
+  `opencode/package.json`, `opencode/package-lock.json` (two spots in
+  the lockfile: the top-level `version` and the `packages."."` entry),
+  `pi/package.json`, and `pi/package-lock.json`. The
   release workflow only guards tag ↔ `pyproject.toml` — the rest are on you
   at bump time.
 - A release PR is **not** version-bump-only. In the same commit it also
