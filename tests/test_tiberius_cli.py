@@ -96,6 +96,44 @@ def test_cli_probe_and_extract(tmp_path, capsys, monkeypatch):
     assert out["added"] == 2  # one user_pref statement + one project statement
 
 
+def test_cli_extract_broad_writes_below_floor(tmp_path, capsys, monkeypatch):
+    """extract --broad: sentence-initial declaratives land at BROAD_TRUST with a
+    -broad origin suffix, and stay out of search until promoted (docs/auto-extract.md)."""
+    import io
+    import sys
+
+    db = str(tmp_path / "b.db")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        [{"role": "user",
+          "content": "The auth service is the one that handles JWT signing."}])))
+    out = _run(capsys, "--db", db, "extract", "--origin", "pi", "--broad")
+    assert out["added"] == 1
+
+    out = _run(capsys, "--db", db, "show", "1")
+    f = out["fact"]
+    assert f["trust_score"] == 0.2
+    assert f["origin"] == "pi-broad"
+
+    # Below the 0.3 recall floor: search sees nothing, list sees the row.
+    out = _run(capsys, "--db", db, "search", "auth service JWT signing")
+    assert out["results"] == []
+    out = _run(capsys, "--db", db, "list")
+    assert any(r["fact_id"] == 1 for r in out["results"])
+
+
+def test_cli_extract_without_broad_ignores_declaratives(tmp_path, capsys, monkeypatch):
+    """Default extract (broad off): a bare declarative is not harvested."""
+    import io
+    import sys
+
+    db = str(tmp_path / "n.db")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        [{"role": "user",
+          "content": "The auth service is the one that handles JWT signing."}])))
+    out = _run(capsys, "--db", db, "extract", "--origin", "pi")
+    assert out["added"] == 0
+
+
 def test_cli_probe_top_caps_results(tmp_path, capsys):
     """probe honors --top; without it the default cap (10) applies, so a high-degree
     entity cannot dump an unbounded list into the caller's context."""

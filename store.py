@@ -145,6 +145,14 @@ def _clamp_trust(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+# Broad auto-extraction (docs/auto-extract.md): the narrow set above stays
+# at the store default; broad declaratives are written below the recall
+# floor and promoted by feedback, capped so they never outrank stated facts.
+NARROW_TRUST = 0.5
+BROAD_TRUST = 0.2
+BROAD_PROMOTION_CAP = 0.6
+
+
 def _parse_since(raw: str) -> str:
     """--since value -> 'YYYY-MM-DD HH:MM:SS' UTC, the format created_at is stored in
     (CURRENT_TIMESTAMP), so the SQL filter is a plain string comparison — same-format
@@ -342,10 +350,12 @@ class MemoryStore:
         self._conn.commit()
         return cur
 
-    def add_fact(self, content: str, category: str = "general", tags: str = "", origin: str | None = None) -> int:
+    def add_fact(self, content: str, category: str = "general", tags: str = "", origin: str | None = None,
+                 trust: float | None = None) -> int:
         """Insert a fact and return its fact_id; on duplicate content (UNIQUE) return the existing fact_id untouched.
         Links extracted entities and rebuilds the category bank. origin (docs/provenance.md) records the writer;
-        None keeps the row in the legacy 'unknown' bucket."""
+        None keeps the row in the legacy 'unknown' bucket. trust overrides the store default (broad
+        auto-extraction writes at BROAD_TRUST, docs/auto-extract.md)."""
         with self._lock:
             content = content.strip()
             if not content:
@@ -353,7 +363,7 @@ class MemoryStore:
             try:
                 fact_id: int = self._write(
                     "INSERT INTO facts (content, category, tags, trust_score, origin) VALUES (?, ?, ?, ?, ?)",
-                    (content, category, tags, self.default_trust, origin)).lastrowid  # type: ignore[assignment]
+                    (content, category, tags, _clamp_trust(trust) if trust is not None else self.default_trust, origin)).lastrowid  # type: ignore[assignment]
             except sqlite3.IntegrityError:
                 return int(self._one("SELECT fact_id FROM facts WHERE content = ?", (content,))["fact_id"])
             self._link_entities(fact_id, content)
@@ -750,11 +760,16 @@ class MemoryStore:
         """Adjust trust asymmetrically: helpful -> +0.05 and helpful_count += 1; unhelpful -> -0.10.
         Returns {fact_id, old_trust, new_trust, helpful_count}. Raises KeyError if fact_id is unknown."""
         with self._lock:
-            row = self._one("SELECT fact_id, trust_score, helpful_count FROM facts WHERE fact_id = ?", (fact_id,))
+            row = self._one("SELECT fact_id, trust_score, helpful_count, origin FROM facts WHERE fact_id = ?", (fact_id,))
             if row is None:
                 raise KeyError(f"fact_id {fact_id} not found")
             old_trust: float = row["trust_score"]
             new_trust = _clamp_trust(old_trust + (_HELPFUL_DELTA if helpful else _UNHELPFUL_DELTA))
+            # Broad auto-extracted facts are promotion-capped (docs/auto-extract.md):
+            # they join recall at the floor but never outrank a stated fact until a
+            # stated re-confirmation supersedes them.
+            if helpful and isinstance(row["origin"], str) and row["origin"].endswith("-broad"):
+                new_trust = min(new_trust, BROAD_PROMOTION_CAP)
             increment = 1 if helpful else 0
             self._write("UPDATE facts SET trust_score = ?, helpful_count = helpful_count + ?, "
                         "updated_at = CURRENT_TIMESTAMP WHERE fact_id = ?", (new_trust, increment, fact_id))
@@ -909,15 +924,38 @@ _EXTRACT_PATTERNS = (
       re.compile(r'\bthe\s+project\s+(?:uses|needs|requires)\s+(.+)', re.IGNORECASE)], "project"),
 )
 
+# Broad declaratives (docs/auto-extract.md): sentence-anchored (the caller splits into
+# sentences and matches at the start of each), so a mid-message "x is y" never fires.
+# Written at BROAD_TRUST — below the 0.3 recall floor — until feedback promotes them.
+_BROAD_EXTRACT_PATTERNS = (
+    ([re.compile(r'^the\s+[\w-]{1,30}(?:\s+[\w-]{1,30}){0,2}\s+(?:is|are)\s+\S[^\n?]{0,197}', re.IGNORECASE)], "project"),
+    ([re.compile(r'^we\s+use\s+[\w.-]+\s+(?:for|as)\s+\S[^\n?]{0,97}', re.IGNORECASE)], "project"),
+    ([re.compile(r'^\w[\w -]{1,39}\s+(?:runs on|lives at|is)\s+\S[^\n?]{0,117}', re.IGNORECASE)], "project"),
+    ([re.compile(r'^i\s+work\s+(?:on|with)\s+\S[^\n?]{0,77}', re.IGNORECASE)], "user_pref"),
+)
 
-def extract_statements(text: str) -> list[tuple[str, str]]:
-    """(statement, category) pairs in one message, ready for add_fact.
+# Ephemeral states are not durable facts ("I'm tired", "we're going to…", "I think…").
+_EPHEMERAL_HEADS = re.compile(
+    r'^(?:i\s+)?(?:feel|feels|feeling|am|is|are)\s+(?:tired|busy|going|trying|thinking|hoping|worried|excited|sick|late)\b'
+    r'|^(?:just|about to|maybe|probably|i\s+think|i\s+guess)\b',
+    re.IGNORECASE,
+)
+
+_SENTENCE_SPLIT = re.compile(r'(?<=[.!?])\s+')
+
+
+def extract_statements(text: str, broad: bool = False) -> list[tuple[str, str, float]]:
+    """(statement, category, trust) pairs in one message, ready for add_fact.
 
     Stores the matched statement, not the whole message: conversational preambles
     ("sure, but I don't think...") are not a fact. (.+) is greedy, so the span runs to
     end-of-line. A fact is not a question: keep the statement before the question sentence.
+
+    Narrow patterns are always on and keep the store default trust. Broad declaratives
+    (broad=True, docs/auto-extract.md) are sentence-anchored, ephemeral-filtered, and
+    written at BROAD_TRUST — below the recall floor until feedback promotes them.
     """
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, float]] = []
     if not isinstance(text, str) or len(text) < 10:
         return out
     for patterns, category in _EXTRACT_PATTERNS:
@@ -931,5 +969,19 @@ def extract_statements(text: str) -> list[tuple[str, str]]:
             statement = stem[:boundary + 1] if boundary >= 0 else stem
         statement = statement.rstrip()
         if len(statement) >= 20:
-            out.append((statement, category))
+            out.append((statement, category, NARROW_TRUST))
+    if broad:
+        for sentence in _SENTENCE_SPLIT.split(text):
+            sentence = sentence.strip()
+            if not sentence or _EPHEMERAL_HEADS.match(sentence):
+                continue
+            if sentence.rstrip().endswith("?"):  # a fact is not a question
+                continue
+            for patterns, category in _BROAD_EXTRACT_PATTERNS:
+                match = next((p.match(sentence) for p in patterns if p.match(sentence)), None)
+                if match:
+                    statement = match.group(0).strip()[:400]
+                    if len(statement) >= 20:
+                        out.append((statement, category, BROAD_TRUST))
+                    break  # one statement per sentence: first matching pattern wins
     return out

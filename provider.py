@@ -17,7 +17,7 @@ from tools.registry import tool_error
 from utils import is_truthy_value
 from .brief import brief
 from .drift import drift
-from .store import MemoryStore, StoreIncompatible, extract_statements
+from .store import MemoryStore, StoreIncompatible, extract_statements, BROAD_TRUST
 from .retrieval import FactRetriever
 from hermes_cli.config import cfg_get
 
@@ -246,6 +246,7 @@ class TiberiusMemoryProvider(MemoryProvider):
             {"key": "db_path", "description": "SQLite database path", "default": _DEFAULT_DB_PATH},
             {"key": "read_stores", "description": "Read-only shared stores to include in search/probe (YAML list of paths, or comma-separated; cross-profile recall)", "default": "[]"},
             {"key": "auto_extract", "description": "Auto-extract facts at session end", "default": "false", "choices": ["true", "false"]},
+            {"key": "broad_extract", "description": "Also extract broad sentence-initial declaratives; written below the recall floor (docs/auto-extract.md)", "default": "false", "choices": ["true", "false"]},
             {"key": "default_trust", "description": "Default trust score for new facts", "default": "0.5"},
             {"key": "hrr_dim", "description": "HRR vector dimensions", "default": "1024"},
         ]
@@ -410,7 +411,7 @@ class TiberiusMemoryProvider(MemoryProvider):
             self._skill_feedback(messages)
         # is_truthy_value: auto_extract is a string enum ("false"/"true"); plain truthiness would treat "false" as on.
         if is_truthy_value(self._config.get("auto_extract", False)) and self._store and messages:
-            self._auto_extract_facts(messages)
+            self._auto_extract_facts(messages, broad=is_truthy_value(self._config.get("broad_extract", False)))
 
     def _skill_feedback(self, messages: list) -> None:
         """Usage feedback (docs/skill-retrieval.md §4): every distinct skill the model loaded
@@ -693,7 +694,7 @@ class TiberiusMemoryProvider(MemoryProvider):
             return tool_error("provide fact_id or a non-empty fact_ids list")
         return json.dumps(self._store.record_feedback(int(fid), helpful=a["action"] == "helpful"))
 
-    def _auto_extract_facts(self, messages: list) -> None:
+    def _auto_extract_facts(self, messages: list, broad: bool = False) -> None:
         # Compaction handoff summaries arrive as role="user" and match the decision patterns; never store the
         # compactor's own output as a fact. A merge-into-tail row holds genuine prior user text BEFORE
         # _MERGED_SUMMARY_DELIMITER (after the header) and the summary AFTER it — harvest only that segment.
@@ -709,9 +710,10 @@ class TiberiusMemoryProvider(MemoryProvider):
                 continue
             if not isinstance(content, str) or len(content) < 10:
                 continue
-            for statement, category in extract_statements(content):
+            for statement, category, trust in extract_statements(content, broad=broad):
                 try:
-                    self._store.add_fact(statement, category=category, origin=self._origin())
+                    origin = self._origin() + ("-broad" if trust == BROAD_TRUST else "")
+                    self._store.add_fact(statement, category=category, origin=origin, trust=trust)
                     extracted += 1
                 except Exception:
                     pass

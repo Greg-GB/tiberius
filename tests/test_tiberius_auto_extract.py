@@ -163,3 +163,47 @@ def test_extract_skips_questions_and_trims_question_tails(tmp_path):
     assert len(facts) == 1
     assert "Pinchtab" in facts[0] and "Can you" not in facts[0]
     provider.shutdown()
+
+# ---------------------------------------------------------------------------
+# Broad auto-extraction (docs/auto-extract.md)
+# ---------------------------------------------------------------------------
+
+BROAD_DECLARATIVE = "The auth service is the one that handles JWT signing."
+
+
+def test_broad_extract_off_by_default(tmp_path):
+    """auto_extract alone keeps the narrow set; a bare declarative is not harvested."""
+    provider = _make_provider(tmp_path, auto_extract=True)
+    provider.on_session_end([_user(BROAD_DECLARATIVE)])
+    assert _fact_contents(provider) == []
+    provider.shutdown()
+
+
+def test_broad_extract_string_false_gate(tmp_path):
+    """broad_extract is a string enum: the literal 'false' must stay off (defect 1's
+    truthiness trap)."""
+    provider = _make_provider(tmp_path, auto_extract=True, broad_extract="false")
+    provider.on_session_end([_user(BROAD_DECLARATIVE)])
+    assert _fact_contents(provider) == []
+    provider.shutdown()
+
+
+def test_broad_extract_on_writes_below_floor_with_broad_origin(tmp_path):
+    provider = _make_provider(tmp_path, auto_extract=True, broad_extract=True)
+    provider.on_session_end([_user(BROAD_DECLARATIVE)])
+    rows = provider._store.list_facts(limit=10)
+    assert len(rows) == 1
+    assert rows[0]["content"] == BROAD_DECLARATIVE
+    assert rows[0]["trust_score"] == 0.2
+    assert rows[0]["origin"].endswith("-broad")
+    provider.shutdown()
+
+
+def test_broad_extract_narrow_statements_keep_default_trust(tmp_path):
+    """Broad mode adds broad declaratives; the narrow set is untouched (default trust)."""
+    provider = _make_provider(tmp_path, auto_extract=True, broad_extract=True)
+    provider.on_session_end([_user("we decided to use PostgreSQL. The auth service is the one that handles JWT signing.")])
+    rows = {r["content"]: r for r in provider._store.list_facts(limit=10)}
+    assert len(rows) == 2
+    assert [r["trust_score"] for r in rows.values()] == [0.5, 0.2]
+    provider.shutdown()
