@@ -70,12 +70,15 @@ commits — this repo has no `Co-authored-by:` trailer convention.
   (`.github/workflows/release.yml`) — no UI clicks. Release notes act as
   the changelog; there is no separate CHANGELOG file.
 - Bump the version in **all** places together at release time — one semantic
-  version across six files: `pyproject.toml`, `plugin.yaml`,
-  `opencode/package.json`, `opencode/package-lock.json` (two spots in
-  the lockfile: the top-level `version` and the `packages."."` entry),
-  `pi/package.json`, and `pi/package-lock.json`. The
-  release workflow only guards tag ↔ `pyproject.toml` — the rest are on you
-  at bump time.
+  version across seven files: `pyproject.toml` (the single source of truth),
+  `plugin.yaml`, `package.json` (root pi manifest), `opencode/package.json`,
+  `pi/package.json`, and both npm lockfiles (two spots each: the top-level
+  `version` and the `packages."."` entry). Run
+  `python3 scripts/bump_version.py X.Y.Z`: it verifies all seven files agree
+  with pyproject.toml (aborts on drift), rewrites them, and re-verifies —
+  lockfile dependency entries sit deeper in the indent and are structurally
+  unreachable. The release workflow only guards tag ↔ `pyproject.toml`; the
+  script covers the rest.
 - A release PR is **not** version-bump-only. In the same commit it also
   lands:
   - the feature design doc's `Status:` line, flipped from `unreleased` to
