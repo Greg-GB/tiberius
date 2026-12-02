@@ -329,7 +329,7 @@ test("renderMemorySection: cumulative facts + skills, empty is ''", () => {
 test("correctionCue matches only message-initial cues", () => {
   assert.equal(correctionCue("no, that's wrong"), "no");
   assert.equal(correctionCue("  Stop, do it differently"), "stop");
-  assert.equal(correctionCue("Wrong, the port is 9931"), "wrong");
+  assert.equal(correctionCue("Wrong, the port is 8443"), "wrong");
   assert.equal(correctionCue("that's not how it works"), "that's not");
   assert.equal(correctionCue("don't use bash for that"), "don't");
   assert.equal(correctionCue("never commit directly"), "never");
