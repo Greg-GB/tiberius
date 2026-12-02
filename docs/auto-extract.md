@@ -1,6 +1,6 @@
 # Auto-extract: broad declaratives
 
-Status: **design** — 2026-12-02; not implemented. The narrow pattern set has
+Status: **shipped (v0.8.0)** — 2026-12-02. The narrow pattern set has
 shipped since the first release (`store.py::_EXTRACT_PATTERNS`, shared by the
 CLI `extract` command, the Hermes provider's session-end extraction, and the
 pi extension's `agent_settled` handler). This doc designs the broad
