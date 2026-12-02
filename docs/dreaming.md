@@ -1,9 +1,10 @@
 # Dreaming (offline memory consolidation)
 
 Status: **shipped — v0.6.16 (2026-11-09)** — spike 2026-11-06; dream CLI +
-DB-backed mark store landed 2026-11-09 (PR #74, merged as 5d00422). See the
-Implementation table; runtime wiring (the hermes cutover) lives on the
-tiberius profile.
+DB-backed mark store landed 2026-11-09 (PR #74, merged as 5d00422). The pi
+surface (automatic settle marks + the pi dream-pass skill + the pi sweep
+prompt) landed in v0.9.2. See the Implementation table; runtime wiring (the
+hermes cutover) lives on the tiberius profile.
 
 An offline LLM pass that replays session transcripts, checks stored facts
 against what actually happened, and repairs the store through the existing
@@ -80,7 +81,11 @@ marks flip to `status = done`): source, session id, event, what failed,
 why, the fact ids involved. Cost: one local write.
 Salience judged by the model at event time, where the cause is in
 context — fixed salience rules underperform, and event-time
-judgment beats nightly re-derivation from transcripts.
+judgment beats nightly re-derivation from transcripts. On **pi** the same
+two triggers (repeated tool errors, a user message opening with a
+correction cue) are recorded automatically by the extension's settle
+handler — the agent never marks in-session there; on **opencode** the
+per-turn plugin handler records them (spec below).
 
 **Layer 2 — dream (async).**
 - Live Hermes session: spawn a background subagent (`delegate_task`)
@@ -224,6 +229,13 @@ inside the queue's write caps (500/4000).
 3. Cron sweep from `dreams/sweep-prompt.md` (nightly 03:00, continuity
    on, deliver to the profile's bot chat) — opt-in; the plugin never
    schedules it.
+4. **Pi profiles**: set `dreamDb` in `~/.tiberius/pi.json` (marks are
+   recorded automatically by the settle handler — the agent never marks
+   in-session on pi), and point `skillDirs` at the repo's `skills/pi/`
+   dir so the bundled `tiberius-dreaming` pi skill (the on-demand dream
+   pass) is synced and discoverable. The opt-in nightly sweep is
+   `dreams/sweep-prompt-pi.md` run through `pi -p` (non-interactive —
+   the morning report is the cron output).
 
 ## Implementation (this PR)
 
