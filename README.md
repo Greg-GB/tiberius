@@ -578,6 +578,12 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
   (`docs/auto-extract.md`). The same pass records skill-usage
   feedback (`feedback <id> helpful`, once per skill per session) and — with
   `dreamDb` set — dream marks for salient failures.
+- **Dreaming** (with `dreamDb` set): salient failures are marked
+  automatically at settle into the dream queue (no in-session agent action),
+  the bundled `skills/pi/tiberius-dreaming` skill (add `skills/pi/` to
+  `skillDirs`) is the on-demand consolidation pass, and
+  `dreams/sweep-prompt-pi.md` is the opt-in nightly sweep (`pi -p`)
+  (`docs/dreaming.md`).
 - **A usage skill**: `skills/tiberius-usage/SKILL.md` teaches the agent how to
   recall, store, and rate facts well. Add the repo's `skills/` dir to pi's
   skill discovery (settings `skills` list) if you want it auto-loaded.
