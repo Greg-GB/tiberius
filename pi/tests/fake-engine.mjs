@@ -227,8 +227,9 @@ switch (cmd) {
   case "stats": {
     if (process.env.TIBERIUS_FAKE_FAIL === "stats") fail("stats");
     // Emulates cli.py stats (docs/stats.md): the aggregate orientation object.
+    // TIBERIUS_FAKE_TOTAL overrides the fact total (cold-store tests).
     console.log(JSON.stringify({
-      total: 42,
+      total: Number(process.env.TIBERIUS_FAKE_TOTAL ?? 42),
       entities: 2,
       by_category: { general: 2, skill: 40 },
       trust_buckets: { "0.5-0.7": 40, "0.7+": 2 },
