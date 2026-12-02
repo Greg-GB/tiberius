@@ -18,5 +18,8 @@
     "typebox": "1.3.27",
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }
