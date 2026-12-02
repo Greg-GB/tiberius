@@ -32,6 +32,10 @@
  *   injectSessionCap  session-level cap on injected fact lines (default 20):
  *                the section is append-only, and this is the bound that
  *                keeps a long session from growing it without end
+ *   broadExtract   settle-time extraction also harvests broad sentence-initial
+ *                declaratives ("the server is at …", "we use X for Y"); they are
+ *                written below the recall floor and join recall only after
+ *                helpful feedback (docs/auto-extract.md). Off by default.
  *   skillDirs    directories of <skill-name>/SKILL.md subdirs (skill
  *                catalog). If set: the dirs are indexed by pi natively
  *                (resources_discover — the built-in skill index covers
@@ -88,6 +92,7 @@ export type PiOptions = {
   injectTop?: number;
   injectPerTurn?: boolean;
   injectSessionCap?: number;
+  broadExtract?: boolean;
   skillDirs?: string[];
   skillsTop?: number;
   skillsFloor?: number;
@@ -172,6 +177,7 @@ export function loadPiOptions(
     injectTop: asNumber(file.injectTop),
     injectPerTurn: typeof file.injectPerTurn === "boolean" ? file.injectPerTurn : undefined,
     injectSessionCap: asNumber(file.injectSessionCap),
+    broadExtract: typeof file.broadExtract === "boolean" ? file.broadExtract : undefined,
     skillDirs: asStringArray(file.skillDirs),
     skillsTop: asNumber(file.skillsTop),
     skillsFloor: asNumber(file.skillsFloor),
@@ -622,6 +628,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   const injectPerTurn = opts.injectPerTurn ?? true;
   const injectTop = Math.max(1, opts.injectTop ?? 4);
   const injectSessionCap = Math.max(1, opts.injectSessionCap ?? 20);
+  const broadExtract = opts.broadExtract ?? false;
   const skillDirs = (opts.skillDirs ?? []).map(String).filter(Boolean);
   const skillsEnabled = skillDirs.length > 0;
   const skillsTop = Math.max(1, opts.skillsTop ?? 3);
@@ -1321,7 +1328,13 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         .map((e) => ({ role: "user", content: messageText(e.message) }))
         .filter((m) => m.content.length >= 10);
       if (msgs.length) {
-        await runEngine(engine, baseArgs, ["extract", "--origin", "pi"], JSON.stringify(msgs), env);
+        await runEngine(
+          engine,
+          baseArgs,
+          ["extract", "--origin", "pi", ...(broadExtract ? ["--broad"] : [])],
+          JSON.stringify(msgs),
+          env,
+        );
       }
 
       // 2) Skill usage feedback (docs/skill-retrieval.md §3): a skill whose

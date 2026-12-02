@@ -249,6 +249,7 @@ Config in `config.yaml` under `plugins.tiberius`:
 | `db_path` | `$HERMES_HOME/tiberius_store.db` | SQLite database path |
 | `read_stores` | unset | read-only shared stores that `search`/`probe` span (YAML list of paths, or comma-separated; `$HERMES_HOME` expands) — cross-profile recall, one writer many readers (`docs/cross-store.md`) |
 | `auto_extract` | `false` | Auto-extract facts at session end |
+| `broad_extract` | `false` | With `auto_extract`: also harvest broad sentence-initial declaratives ("the server is at …", "we use X for Y"); written below the recall floor (trust 0.2) and promoted by feedback, capped at 0.6 (`docs/auto-extract.md`) |
 | `default_trust` | `0.5` | Default trust score for new facts |
 | `hrr_dim` | `1024` | HRR vector dimensions |
 | `skill_dirs` | unset | skill catalog dirs (`<skill>/SKILL.md`, category-nested layouts OK) — when set: `skill-sync` at session start, a trust-floor + per-turn ranked skill block in the prefetch, and session-end usage feedback for skills the model loads (`skill_view`). Unset: zero behavior change |
@@ -532,6 +533,7 @@ file. A `$HERMES_HOME` placeholder in paths expands from the environment.
 | `injectPerTurn` | `true` | per-run injection (default): each new user message is searched and newly relevant facts (up to 3 per run, deduped per session) are added to a cumulative `tiberius` system-prompt section. Set `false` for a one-shot first-run push of the top `injectTop` facts |
 | `injectTop` | `4` | facts pushed by the one-shot mode (`injectPerTurn: false`) |
 | `injectSessionCap` | `20` | session-level cap on injected fact lines — the section is append-only, and this is the bound that keeps a long session from growing it without end |
+| `broadExtract` | `false` | settle-time extraction also harvests broad sentence-initial declaratives; they are written below the recall floor (trust 0.2) and join recall only after helpful feedback, capped at 0.6 (`docs/auto-extract.md`) |
 | `skillDirs` | unset | directories of `<skill-name>/SKILL.md` subdirs — a skill catalog. When set: `skill-sync` at session start, a trust-floor skill block on the first run, a per-run ranked skill search, two extra tools (`memory_skill_search` / `memory_skill_load`), and the dirs are handed to pi's native skill discovery. Unset: zero behavior change |
 | `skillsTop` | `3` (when `skillDirs` set) | per-run skill search top-k (new skills only — deduped per session, shared with the floor) |
 | `skillsFloor` | `2` (when `skillDirs` set) | first-run skill block: top-N catalog skills by trust |
@@ -570,7 +572,10 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
 - **Settle extraction**: when the agent settles (pi's final-idle signal),
   statements like "I prefer X" / "the project uses Y" are regex-extracted from
   the new user messages. Idempotent — facts dedupe on exact content, so
-  re-running per settled turn is safe. The same pass records skill-usage
+  re-running per settled turn is safe. With `broadExtract`, broad sentence-initial
+  declaratives ("the server is at …") are harvested too, written below the recall
+  floor so they only surface after the feedback loop validates them
+  (`docs/auto-extract.md`). The same pass records skill-usage
   feedback (`feedback <id> helpful`, once per skill per session) and — with
   `dreamDb` set — dream marks for salient failures.
 - **A usage skill**: `skills/tiberius-usage/SKILL.md` teaches the agent how to

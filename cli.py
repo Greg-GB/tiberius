@@ -47,7 +47,7 @@ from .brief import brief
 from .drift import drift
 from .dream import EVENTS, DreamQueue, compose_target, resolve_dream_db_path
 from .retrieval import FactRetriever
-from .store import MemoryStore, extract_statements
+from .store import MemoryStore, extract_statements, BROAD_TRUST
 
 
 def _db_path(args: argparse.Namespace) -> str:
@@ -385,6 +385,9 @@ def main(argv: list[str] | None = None) -> int:
     csub.add_parser("clear", help="delete the session's checkpoint").add_argument("session")
     s = sub.add_parser("extract", help="regex-extract facts from a JSON message list on stdin")
     s.add_argument("--origin", default="cli", help="writer tag recorded on extracted rows (default: cli)")
+    s.add_argument("--broad", action="store_true",
+                   help="also extract broad sentence-initial declaratives; written below the recall "
+                        "floor (docs/auto-extract.md) and promoted by feedback")
 
     # dream: the offline consolidation pass's mark queue (docs/dreaming.md).
     # A dedicated file, never the memory store — see dream.py's header for why.
@@ -565,9 +568,12 @@ def main(argv: list[str] | None = None) -> int:
                     text = m.get("content") or ""
                 else:
                     continue
-                for statement, category in extract_statements(text):
+                for statement, category, trust in extract_statements(text, broad=a.broad):
                     try:
-                        store.add_fact(statement, category=category, origin=a.origin)
+                        # Broad rows carry their own provenance suffix so stats can report
+                        # how much of the store is unvalidated auto-extraction (docs/auto-extract.md).
+                        origin = f"{a.origin}-broad" if trust == BROAD_TRUST else a.origin
+                        store.add_fact(statement, category=category, origin=origin, trust=trust)
                         added += 1
                     except Exception:
                         pass  # UNIQUE content collision or similar — extraction is best-effort

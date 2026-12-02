@@ -718,6 +718,17 @@ test("settled: extraction delta (new user messages only, idempotent across settl
   }
 });
 
+test("settled: broadExtract adds --broad to the extract call (off by default)", async () => {
+  const { pi, cleanup } = wire({ broadExtract: true });
+  try {
+    const e1 = userEntry("e1", "The auth service is the one that handles JWT signing");
+    await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
+    assert.deepEqual(calls("extract"), [["extract", "--origin", "pi", "--broad"]]);
+  } finally {
+    cleanup();
+  }
+});
+
 // --- wiring: dream marks ---------------------------------------------------------
 
 test("dreamDb: salient failures become one mark per event type per session", async () => {
