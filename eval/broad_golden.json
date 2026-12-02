@@ -1,0 +1,19 @@
+[
+  {"msg": "The auth service is the one that handles JWT signing.", "expect": [["The auth service is the one that handles JWT signing.", "project"]]},
+  {"msg": "We use Redis for the session store.", "expect": [["We use Redis for the session store.", "project"]]},
+  {"msg": "The server runs on the inference host.", "expect": [["The server runs on the inference host.", "project"]]},
+  {"msg": "I work on the billing pipeline every morning.", "expect": [["I work on the billing pipeline every morning.", "user_pref"]]},
+  {"msg": "okay fine. The cache layer is a Redis cluster.", "expect": [["The cache layer is a Redis cluster.", "project"]]},
+  {"msg": "The model server is at 10.20.30.40 on the mesh network.", "expect": [["The model server is at 10.20.30.40 on the mesh network.", "project"]]},
+  {"msg": "I work with the inference team on Fridays.", "expect": [["I work with the inference team on Fridays.", "user_pref"]]},
+  {"msg": "the KV cache is pinned to four gigabytes", "expect": [["the KV cache is pinned to four gigabytes", "project"]]},
+  {"msg": "Is the auth service down?", "expect": []},
+  {"msg": "I am tired.", "expect": []},
+  {"msg": "We are going to ship tomorrow.", "expect": []},
+  {"msg": "I think the deploy is fine.", "expect": []},
+  {"msg": "hmm, the server is at 10.0.1.5.", "expect": []},
+  {"msg": "sure, but the server is at 10.0.1.5", "expect": []},
+  {"msg": "We use the staging box for load tests.", "expect": []},
+  {"msg": "Can you check why the build is slow?", "expect": []},
+  {"msg": "i'm leaning towards the smaller model today", "expect": []}
+]
