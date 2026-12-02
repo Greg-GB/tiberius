@@ -4,8 +4,8 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli [--db PATH] search "query" [--top N] [--category C] [--categories C ...] [--exclude-category C] [--min-trust T]
   python3 -m tiberius.cli [--db PATH] brief "query" [--budget N] [--floor T] [--top N] [--categories C ...] [--exclude-category C]
   python3 -m tiberius.cli [--db PATH] drift "project" [--since S] [--budget N] [--top N] [--support T]
-  python3 -m tiberius.cli [--db PATH] probe "entity" [entity ...]
-  python3 -m tiberius.cli [--db PATH] related "entity"
+  python3 -m tiberius.cli [--db PATH] probe "entity" [entity ...] [--top N]
+  python3 -m tiberius.cli [--db PATH] related "entity" [--top N]
   python3 -m tiberius.cli [--db PATH] reason "entity" "entity" [...]
   python3 -m tiberius.cli [--db PATH] contradict [--category C] [--threshold T] [--top N]
   python3 -m tiberius.cli [--db PATH] add "fact content" [--category C] [--tags a,b]
@@ -304,16 +304,18 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--budget", type=int, default=300, help="token budget, char/4 estimate (default 300)")
     s.add_argument("--top", type=int, default=20, help="candidate pool size per state-side recall (default 20)")
     s.add_argument("--support", type=float, default=0.15, help="min overlap coefficient for a state echo to count (default 0.15)")
-    s = sub.add_parser("probe", help="all facts linked to one entity (several names: union, any of them)")
+    s = sub.add_parser("probe", help="facts linked to one entity, up to --top (several names: union, any of them)")
     s.add_argument("entity", nargs="+", help="one or more entity names (several = union: facts linked to any of them; the OR counterpart of 'reason')")
+    s.add_argument("--top", type=int, default=10, help="max facts to return (default 10)")
     s.add_argument("--origin", help="only facts written by this origin (writer tag)")
     s.add_argument("--exclude-origin", help="drop facts written by this origin (legacy NULL-origin rows kept)")
     s = sub.add_parser("show", help="read one fact by id (content, entities, trust, counts)")
     s.add_argument("fact_id", type=int)
     s = sub.add_parser("entities", help="list entities with linked-fact counts and aliases (entity discovery)")
     s.add_argument("--top", type=int, default=20)
-    s = sub.add_parser("related", help="one hop: facts sharing any of the entity's entities")
+    s = sub.add_parser("related", help="one hop: facts sharing any of the entity's entities, up to --top")
     s.add_argument("entity")
+    s.add_argument("--top", type=int, default=10, help="max facts to return (default 10)")
     s.add_argument("--origin", help="only facts written by this origin (writer tag)")
     s.add_argument("--exclude-origin", help="drop facts written by this origin (legacy NULL-origin rows kept)")
     s = sub.add_parser("reason", help="compositional: facts linked to ALL entities")
@@ -440,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
                                     categories=a.categories, exclude_category=a.exclude_category,
                                     origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "probe":
-            rows = ret.probe(a.entity, limit=10, origin=a.origin, exclude_origin=a.exclude_origin)
+            rows = ret.probe(a.entity, limit=a.top, origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "show":
             fact = store.get_fact(a.fact_id)
             if fact is None:
@@ -449,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"fact": fact}))
             return 0
         elif a.cmd == "related":
-            rows = ret.related(a.entity, limit=10, origin=a.origin, exclude_origin=a.exclude_origin)
+            rows = ret.related(a.entity, limit=a.top, origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "reason":
             rows = ret.reason(a.entities, limit=a.top, origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "contradict":
