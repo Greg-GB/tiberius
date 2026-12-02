@@ -132,3 +132,24 @@ One integration test: a broad fact written at 0.2 is absent from `search`
 - **Promotion ceiling**: should a broad fact's trust be capped (e.g. ≤ 0.6)
   until a human-rated or explicit-write re-statement confirms it, so an
   auto-extracted fact never outranks a stated one on ranking alone?
+
+## Telemetry (post-shipping follow-up)
+
+A shipped feature must be observable. Two instruments, both read-only and
+off by default (zero noise in production):
+
+1. **`stats` → `broad` section** — always present (zero-shaped when the store
+   has no broad rows): `total` (all `-broad` origin rows), `sub_floor`
+   (trust < 0.3 — search-invisible until feedback promotes them), `promoted`
+   (at/above the 0.3 recall floor), `cap` (`BROAD_PROMOTION_CAP`, 0.6).
+   This is the at-a-glance answer to "what has broad extract accumulated, and
+   how much of it has validated?" — no SQL required.
+2. **pi settle line under `TIBERIUS_PI_DEBUG`** — one line per settle to
+   stderr: `settle extract: N user msg(s) -> M added (broad=on|off)` when the
+   extraction ran, `settle: no fresh user messages to extract` when the
+   delta had nothing to harvest. This separates "settle ran, nothing matched"
+   from "settle never ran" — the ambiguity a bare 0-row count cannot resolve.
+
+Use: set `TIBERIUS_PI_DEBUG=1` in the extension environment for a session,
+then read `stats.broad` at the end. Re-evaluate the pattern inventory and
+the promotion cap once a meaningful population has accumulated.

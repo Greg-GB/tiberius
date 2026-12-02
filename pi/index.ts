@@ -1328,13 +1328,21 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         .map((e) => ({ role: "user", content: messageText(e.message) }))
         .filter((m) => m.content.length >= 10);
       if (msgs.length) {
-        await runEngine(
+        const res = await runEngine(
           engine,
           baseArgs,
           ["extract", "--origin", "pi", ...(broadExtract ? ["--broad"] : [])],
           JSON.stringify(msgs),
           env,
         );
+        // Settle telemetry (docs/auto-extract.md, Telemetry): one line per settle
+        // under TIBERIUS_PI_DEBUG, so a 0-broad-rows store is distinguishable from
+        // "settle never ran" — the harvest count is visible either way.
+        const added =
+          res && typeof (res as { added?: unknown }).added === "number" ? (res as { added: number }).added : "?";
+        dbg(`settle extract: ${msgs.length} user msg(s) -> ${added} added (broad=${broadExtract ? "on" : "off"})`);
+      } else {
+        dbg("settle: no fresh user messages to extract");
       }
 
       // 2) Skill usage feedback (docs/skill-retrieval.md §3): a skill whose

@@ -729,6 +729,40 @@ test("settled: broadExtract adds --broad to the extract call (off by default)", 
   }
 });
 
+test("settled: extract telemetry — harvest count on stderr under TIBERIUS_PI_DEBUG (no-msg settle logs too)", async () => {
+  const prevFlag = process.env.TIBERIUS_PI_DEBUG;
+  process.env.TIBERIUS_PI_DEBUG = "1";
+  const prevErr = console.error;
+  const lines: string[] = [];
+  console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
+  try {
+    const { pi, cleanup } = wire({ broadExtract: true });
+    try {
+      const e1 = userEntry("e1", "The auth service is the one that handles JWT signing");
+      await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
+      assert.ok(
+        lines.some((l) => /settle extract: 1 user msg\(s\) -> 1 added \(broad=on\)/.test(l)),
+        `expected the settle extract telemetry line, got: ${JSON.stringify(lines)}`,
+      );
+
+      // Re-settle with no new user messages: the no-op branch is observable too —
+      // this is what separates "ran, nothing to harvest" from "never ran".
+      lines.length = 0;
+      await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
+      assert.ok(
+        lines.some((l) => /settle: no fresh user messages to extract/.test(l)),
+        `expected the no-msg settle line, got: ${JSON.stringify(lines)}`,
+      );
+    } finally {
+      cleanup();
+    }
+  } finally {
+    console.error = prevErr;
+    if (prevFlag === undefined) delete process.env.TIBERIUS_PI_DEBUG;
+    else process.env.TIBERIUS_PI_DEBUG = prevFlag;
+  }
+});
+
 // --- wiring: dream marks ---------------------------------------------------------
 
 test("dreamDb: salient failures become one mark per event type per session", async () => {
