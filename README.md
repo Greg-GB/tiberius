@@ -473,7 +473,7 @@ verbatim, sourced from a real CLI search over a real store).
 **One command** (pi ≥ 1.7) — install as a [Pi package](https://github.com/earendil-works/pi/blob/main/docs/packages.md) straight from git:
 
 ```bash
-pi install git:github.com/Greg-GB/tiberius@v0.7.1
+pi install git:github.com/Greg-GB/tiberius@v0.7.2
 ```
 
 Pi fetches the repo, installs the extension's runtime dependency (typebox), and registers the extension in `~/.pi/agent/settings.json` — no manual clone, no settings edit. Pin a version tag for stability, or `@main` to track the latest. The Python engine is a separate matter either way: the extension shells out to `python3 -m tiberius.cli`, so the host needs an importable `tiberius` (a clone, or `pip install 'hermes-plugin-tiberius @ git+https://github.com/Greg-GB/tiberius'`) with the [`pythonpath` option](#options) below pointing at it.
