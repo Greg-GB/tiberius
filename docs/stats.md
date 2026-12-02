@@ -41,6 +41,12 @@ supplemental fields to omit):
 - `stale_count` — hygiene number: facts with `trust_score < 0.5` AND
   `updated_at` older than 30 days. One integer; the sweep itself is
   `list --order stale` (below) plus `contradict`.
+- `broad` — the broad auto-extract population (docs/auto-extract.md): rows
+  whose origin carries the `-broad` suffix, split into `sub_floor`
+  (trust < 0.3, search-invisible) and `promoted` (at/above the 0.3 recall
+  floor, capped at 0.6), plus `total` and the `cap` constant. Always present
+  (zero-shaped when the store has no broad rows), so consumers can rely on
+  the key.
 
 Deliberate non-goal: `stats` does not return top-N lists. With `order` on
 `list`, the browsing side has one home — `list --order retrieval --top N`

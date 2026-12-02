@@ -16,7 +16,7 @@ import threading
 
 import pytest
 
-from hermes_plugin_tiberius.store import MemoryStore
+from hermes_plugin_tiberius.store import BROAD_PROMOTION_CAP, MemoryStore
 
 @pytest.fixture(autouse=True)
 def _clean_shared_registry():
@@ -444,6 +444,21 @@ def test_stats_totals_categories_buckets_and_stale_window(tmp_path):
     assert s["by_category"] == {"general": 2, "project": 1, "tool": 1}
     assert s["trust_buckets"] == {"0.3-0.5": 1, "0.5-0.7": 2, "0.7+": 1}  # low (0.5) sits on the 0.5 edge up
     assert s["stale_count"] == 1  # only mid: trust < 0.5 AND older than 30 days
+    assert s["broad"] == {"total": 0, "sub_floor": 0, "promoted": 0, "cap": BROAD_PROMOTION_CAP}  # always present, zero-shaped
+    store.close()
+
+
+def test_stats_broad_section(tmp_path):
+    """stats reports the broad auto-extract population (docs/auto-extract.md):
+    -broad origin rows split into sub-floor (below the 0.3 recall floor,
+    search-invisible) and promoted (at/above floor, capped at
+    BROAD_PROMOTION_CAP); non-broad rows never count."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    store.add_fact("The relay is the one that handles outbound webhooks.", category="project", origin="pi-broad", trust=0.2)
+    store.add_fact("The webhook retries use exponential backoff.", category="project", origin="pi-broad", trust=0.3)
+    store.add_fact("The webhook payloads are signed with HMAC.", category="project", origin="pi-broad", trust=0.6)
+    store.add_fact("The relay deploys via the release channel.", category="general")  # non-broad: excluded
+    assert store.stats()["broad"] == {"total": 3, "sub_floor": 1, "promoted": 2, "cap": BROAD_PROMOTION_CAP}
     store.close()
 
 

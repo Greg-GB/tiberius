@@ -253,7 +253,9 @@ switch (cmd) {
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
     const msgs = input.trim() ? JSON.parse(input) : [];
-    console.log(JSON.stringify({ extracted: msgs.length }));
+    // Mirrors the real CLI contract: {"added": N} (cli.py extract). The fake
+    // approximates N as one extracted statement per message.
+    console.log(JSON.stringify({ added: msgs.length }));
     break;
   }
   case "dream": {

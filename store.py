@@ -700,10 +700,21 @@ class MemoryStore:
                     "SELECT query, SUM(count) AS count, MAX(day) AS last_day FROM query_misses "
                     "WHERE day >= date('now', '-6 days') "
                     "GROUP BY query ORDER BY count DESC, query LIMIT 10")]
+            # Broad auto-extract population (docs/auto-extract.md): rows written by
+            # the broad patterns carry a -broad origin suffix. sub_floor sits below
+            # the 0.3 recall floor (search-invisible until feedback promotes them);
+            # promoted is at/above floor, capped at BROAD_PROMOTION_CAP so broad
+            # facts never outrank stated facts. Always present (zero-shaped when
+            # the store has no broad rows) so the key is stable for consumers.
+            broad_total = self._one("SELECT COUNT(*) AS n FROM facts WHERE origin LIKE '%-broad'")["n"]
+            broad_sub = self._one(
+                "SELECT COUNT(*) AS n FROM facts WHERE origin LIKE '%-broad' AND trust_score < 0.3")["n"]
+            broad = {"total": broad_total, "sub_floor": broad_sub,
+                     "promoted": broad_total - broad_sub, "cap": BROAD_PROMOTION_CAP}
             return {"total": total, "entities": entities, "by_category": by_category,
                     "by_origin": by_origin,
                     "trust_buckets": trust_buckets, "stale_count": stale, "pools": pools,
-                    "misses": misses}
+                    "misses": misses, "broad": broad}
 
     def get_fact(self, fact_id: int) -> dict | None:
         """Read one fact by id: the full row plus its linked entities (name + aliases).
