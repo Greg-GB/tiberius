@@ -531,6 +531,7 @@ file. A `$HERMES_HOME` placeholder in paths expands from the environment.
 | `pythonpath` | inherited from the environment | `PYTHONPATH` for the engine; set it to the repo parent so `python3 -m tiberius.cli` resolves |
 | `injectPerTurn` | `true` | per-run injection (default): each new user message is searched and newly relevant facts (up to 3 per run, deduped per session) are added to a cumulative `tiberius` system-prompt section. Set `false` for a one-shot first-run push of the top `injectTop` facts |
 | `injectTop` | `4` | facts pushed by the one-shot mode (`injectPerTurn: false`) |
+| `injectSessionCap` | `20` | session-level cap on injected fact lines — the section is append-only, and this is the bound that keeps a long session from growing it without end |
 | `skillDirs` | unset | directories of `<skill-name>/SKILL.md` subdirs — a skill catalog. When set: `skill-sync` at session start, a trust-floor skill block on the first run, a per-run ranked skill search, two extra tools (`memory_skill_search` / `memory_skill_load`), and the dirs are handed to pi's native skill discovery. Unset: zero behavior change |
 | `skillsTop` | `3` (when `skillDirs` set) | per-run skill search top-k (new skills only — deduped per session, shared with the floor) |
 | `skillsFloor` | `2` (when `skillDirs` set) | first-run skill block: top-N catalog skills by trust |
@@ -562,7 +563,10 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
   has and patches only the delta, so the cached prompt prefix survives (the
   cache-friendly path, vs. replacing the whole system prompt each turn). Set
   `injectPerTurn: false` for the one-shot variant: the top `injectTop` facts
-  for the session's first message, then the tools.
+  for the session's first message, then the tools. The section is bounded by
+  `injectSessionCap` fact lines per session, and on the first run a store with
+  fewer than 10 facts gets a "Store is new" bootstrap note, so an empty search
+  reads as "nothing stored yet" rather than "nothing relevant".
 - **Settle extraction**: when the agent settles (pi's final-idle signal),
   statements like "I prefer X" / "the project uses Y" are regex-extracted from
   the new user messages. Idempotent — facts dedupe on exact content, so

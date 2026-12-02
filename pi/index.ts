@@ -29,6 +29,9 @@
  *                — query-conditioned recall, matching the Hermes provider's
  *                per-turn prefetch and the OpenCode plugin's per-turn
  *                injection. false = one-shot session-start push.
+ *   injectSessionCap  session-level cap on injected fact lines (default 20):
+ *                the section is append-only, and this is the bound that
+ *                keeps a long session from growing it without end
  *   skillDirs    directories of <skill-name>/SKILL.md subdirs (skill
  *                catalog). If set: the dirs are indexed by pi natively
  *                (resources_discover — the built-in skill index covers
@@ -84,6 +87,7 @@ export type PiOptions = {
   pythonpath?: string;
   injectTop?: number;
   injectPerTurn?: boolean;
+  injectSessionCap?: number;
   skillDirs?: string[];
   skillsTop?: number;
   skillsFloor?: number;
@@ -167,6 +171,7 @@ export function loadPiOptions(
     pythonpath: asString(env.TIBERIUS_PYTHONPATH) ?? asString(file.pythonpath),
     injectTop: asNumber(file.injectTop),
     injectPerTurn: typeof file.injectPerTurn === "boolean" ? file.injectPerTurn : undefined,
+    injectSessionCap: asNumber(file.injectSessionCap),
     skillDirs: asStringArray(file.skillDirs),
     skillsTop: asNumber(file.skillsTop),
     skillsFloor: asNumber(file.skillsFloor),
@@ -193,6 +198,10 @@ export const ENGINE_TIMEOUT_MS = 30_000;
 // engine must not hold the user's prompt for 30s, so it gets its own,
 // shorter deadline.
 export const INJECT_TIMEOUT_MS = 10_000;
+// A store with fewer facts than this is "new": on the session's first user
+// run the section carries a bootstrap note, so an empty search reads as
+// "nothing stored yet" rather than "nothing relevant".
+export const COLD_STORE_THRESHOLD = 10;
 
 // Engine children in flight, so session shutdown (quit / reload / session
 // replacement) can kill them instead of leaking orphaned python processes
@@ -519,8 +528,17 @@ export function renderDrift(r: EngineResult, project: string): string {
 // facts and ranked skills. Append-only per session (pi diffs section
 // changes into small patch messages, keeping the cached prefix); "" when
 // empty, in which case no section is set.
-export function renderMemorySection(factLines: string[], skillLines: string[]): string {
+export function renderMemorySection(
+  factLines: string[],
+  skillLines: string[],
+  coldTotal?: number | null,
+): string {
   const lines: string[] = [];
+  if (typeof coldTotal === "number") {
+    lines.push(
+      `Store is new (${coldTotal} fact${coldTotal === 1 ? "" : "s"}): a search that returns nothing means nothing matching is stored — durable facts you learn (preferences, decisions, environment) belong in memory_add.`,
+    );
+  }
   if (factLines.length) {
     lines.push("Stored memory (facts relevant this session; memory_search for more, memory_probe for an entity, memory_feedback to rate what you used):");
     lines.push(...factLines);
@@ -561,6 +579,7 @@ type SessionState = {
   skillLines: string[];
   lastSearched: string | null;
   lastSkillSearched: string | null;
+  storeTotal: number | null; // < COLD_STORE_THRESHOLD after the first run: the section carries the bootstrap note
   injected: boolean; // one-shot mode: the session already got its push
   floorPending: boolean; // session-start floor not yet emitted
   floorFacts: { fact_id: number; content: string; tags?: string }[];
@@ -582,6 +601,7 @@ function freshState(): SessionState {
     skillLines: [],
     lastSearched: null,
     lastSkillSearched: null,
+    storeTotal: null,
     injected: false,
     floorPending: false,
     floorFacts: [],
@@ -601,6 +621,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   const env = opts.pythonpath ? { PYTHONPATH: opts.pythonpath } : undefined;
   const injectPerTurn = opts.injectPerTurn ?? true;
   const injectTop = Math.max(1, opts.injectTop ?? 4);
+  const injectSessionCap = Math.max(1, opts.injectSessionCap ?? 20);
   const skillDirs = (opts.skillDirs ?? []).map(String).filter(Boolean);
   const skillsEnabled = skillDirs.length > 0;
   const skillsTop = Math.max(1, opts.skillsTop ?? 3);
@@ -999,17 +1020,21 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     name: "memory_checkpoint",
     label: "Memory Checkpoint",
     description:
-      "Session handoff: one active checkpoint per session (task/decisions/next as short lines). op 'set' (default) replaces the session's checkpoint with 'facts' (1-8 lines); 'show' reads it; 'clear' deletes it. Set it at compaction or before ending a long task; the next session shows it instead of re-deriving state from prose (docs/checkpoint.md).",
+      "Session handoff: one active checkpoint per session (task/decisions/next as short lines). op 'set' (default) replaces the session's checkpoint with 'facts' (1-8 lines); 'show' reads it; 'clear' deletes it. session defaults to the current session. Set it at compaction or before ending a long task; the next session shows it instead of re-deriving state from prose (docs/checkpoint.md).",
     promptSnippet: "Session handoff checkpoint (set/show/clear)",
     parameters: Type.Object({
       op: Type.Optional(Type.Union([Type.Literal("set"), Type.Literal("show"), Type.Literal("clear")], { description: "set (default) | show | clear" })),
-      session: Type.String({ description: "Session id the checkpoint belongs to" }),
+      session: Type.Optional(Type.String({ description: "Session id the checkpoint belongs to (default: the current session)" })),
       facts: Type.Optional(Type.Array(Type.String(), { description: "Checkpoint lines for op 'set' (1-8, one line each)" })),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const op = params.op ?? "set";
-      const args = ["checkpoint", op, String(params.session)];
+      // The model has no view of the session id — default it from the
+      // current session instead of forcing the model to invent one.
+      const session = (typeof params.session === "string" && params.session) || (ctx ? sessionKey(ctx) : "");
+      if (!session) return { content: [{ type: "text", text: JSON.stringify({ error: "no session id: pass one explicitly" }) }], details: undefined, isError: true };
+      const args = ["checkpoint", op, session];
       if (op === "set" && Array.isArray(params.facts)) args.push(...params.facts.map(String));
       const r = await callEngine(engine, baseArgs, args, undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
@@ -1155,6 +1180,19 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   // session: pi diffs section changes against what the model already has
   // and patches only the delta (the cached prefix survives — the
   // cache-friendly path, vs. replacing the whole system prompt).
+
+  // Cold-store signal: on the session's first user run, a nearly-empty store
+  // means an empty search is a bootstrap opportunity, not irrelevance.
+  // Best-effort — a failure just means no note.
+  const noteColdStore = async (st: SessionState): Promise<void> => {
+    try {
+      const s = await runEngine(engine, baseArgs, ["stats"], undefined, env, INJECT_TIMEOUT_MS);
+      if (typeof s?.total === "number" && s.total < COLD_STORE_THRESHOLD) st.storeTotal = s.total;
+    } catch {
+      /* no note on a downed engine */
+    }
+  };
+
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") return;
     const query = (event.prompt ?? "").slice(0, 200).trim();
@@ -1165,7 +1203,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     // early-returns below: pi diffs sections per event, so a run that
     // skips the apply makes pi DROP the cumulative section.
     const applySection = (): void => {
-      const text = renderMemorySection(st.factLines, st.skillLines);
+      const text = renderMemorySection(st.factLines, st.skillLines, st.storeTotal);
       if (text) event.systemPromptOptions.sections["tiberius"] = text;
     };
 
@@ -1177,15 +1215,18 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       }
       st.injected = true; // mark before the call (outage discipline)
       try {
-        const r = await runEngine(engine, baseArgs, ["search", query, "--top", String(injectTop)], undefined, env, INJECT_TIMEOUT_MS);
-        for (const f of (r?.results ?? []) as { fact_id: number; content: string }[]) {
-          if (st.seenFacts.has(f.fact_id)) continue;
+        // Skill rows come via the skill lane (floor + per-run search);
+        // --exclude-category keeps them out of the fact lines.
+        const r = await runEngine(engine, baseArgs, ["search", query, "--exclude-category", "skill", "--top", String(injectTop)], undefined, env, INJECT_TIMEOUT_MS);
+        const room = Math.max(0, injectSessionCap - st.factLines.length);
+        for (const f of freshInjectionFacts((r?.results ?? []) as { fact_id: number; content: string }[], st.seenFacts, Math.min(injectTop, room))) {
           st.seenFacts.add(f.fact_id);
           st.factLines.push(`- [${f.fact_id}] ${f.content}`);
         }
       } catch (e) {
         dbg("inject search failed", e);
       }
+      await noteColdStore(st);
       if (st.floorPending) {
         st.floorPending = false;
         for (const f of st.floorFacts) {
@@ -1200,14 +1241,18 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
 
     // Per-run: search only when the user message is new to this session
     // (queued/steered re-dispatches of the same prompt cost nothing).
+    const firstRun = st.lastSearched === null;
     if (st.lastSearched === query) {
       applySection();
       return;
     }
     st.lastSearched = query;
     try {
-      const r = await runEngine(engine, baseArgs, ["search", query, "--top", "10"], undefined, env, INJECT_TIMEOUT_MS);
-      const fresh = freshInjectionFacts((r?.results ?? []) as { fact_id: number; content: string }[], st.seenFacts, 3);
+      // Skill rows come via the skill lane; --exclude-category keeps them
+      // out of the fact lines. The session cap bounds the append-only section.
+      const r = await runEngine(engine, baseArgs, ["search", query, "--exclude-category", "skill", "--top", "10"], undefined, env, INJECT_TIMEOUT_MS);
+      const room = Math.max(0, injectSessionCap - st.factLines.length);
+      const fresh = freshInjectionFacts((r?.results ?? []) as { fact_id: number; content: string }[], st.seenFacts, Math.min(3, room));
       for (const f of fresh) {
         st.seenFacts.add(f.fact_id);
         st.factLines.push(`- [${f.fact_id}] ${f.content}`);
@@ -1215,6 +1260,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     } catch (e) {
       dbg("per-run inject search failed", e);
     }
+    if (firstRun) await noteColdStore(st);
 
     if (skillsEnabled) {
       // Session-start trust floor on the first user run.

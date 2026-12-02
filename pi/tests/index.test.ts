@@ -426,7 +426,7 @@ test("options unset: no skill surface, no section for an empty store, no stray c
 
     // A settled pass with no entries makes no calls.
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([]));
-    assert.equal(calls().length, 1); // only the search
+    assert.equal(calls().length, 2); // the search + the first-run cold-store stats probe
   } finally {
     cleanup();
   }
@@ -443,7 +443,7 @@ test("per-run injection: cumulative section, per-query dedupe, one-shot off", as
     // Run 1: fresh query → search + first section.
     let ev = userRunEvent("memory preferences concise");
     await fire(pi, "before_agent_start", ev, makeCtx());
-    assert.deepEqual(calls("search").at(-1), ["search", "memory preferences concise", "--top", "10"]);
+    assert.deepEqual(calls("search").at(-1), ["search", "memory preferences concise", "--exclude-category", "skill", "--top", "10"]);
     assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\] user prefers concise answers about memory work/);
 
     // Run 2: same prompt → no new engine call, section unchanged.
@@ -456,7 +456,7 @@ test("per-run injection: cumulative section, per-query dedupe, one-shot off", as
     // Run 3: new query → new fact accumulates into the SAME section.
     ev = userRunEvent("database sqlite");
     await fire(pi, "before_agent_start", ev, makeCtx());
-    assert.deepEqual(calls("search").at(-1), ["search", "database sqlite", "--top", "10"]);
+    assert.deepEqual(calls("search").at(-1), ["search", "database sqlite", "--exclude-category", "skill", "--top", "10"]);
     assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
     assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\] project database is local SQLite/);
   } finally {
@@ -469,13 +469,82 @@ test("injectPerTurn: false — one-shot push on the first user run only", async 
   try {
     let ev = userRunEvent("memory preferences");
     await fire(pi, "before_agent_start", ev, makeCtx());
-    assert.deepEqual(calls("search").at(-1), ["search", "memory preferences", "--top", "4"]);
+    assert.deepEqual(calls("search").at(-1), ["search", "memory preferences", "--exclude-category", "skill", "--top", "4"]);
     assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
 
     // Second run (different prompt): no search.
     ev = userRunEvent("database sqlite");
     await fire(pi, "before_agent_start", ev, makeCtx());
     assert.equal(calls("search").length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+// --- wiring: session-cap + cold-store signal --------------------------------
+
+test("per-run injection: session cap bounds the cumulative section", async () => {
+  const { pi, cleanup } = wire({ injectSessionCap: 1 });
+  try {
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+
+    // Run 2: a new fact matches the search, but the section is at its cap.
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.equal(calls("search").length, 2, "search still runs — the cap bounds injection, not recall");
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /\[1002\]/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("per-run injection: cold-store note on the first run, stable after", async () => {
+  process.env.TIBERIUS_FAKE_TOTAL = "3";
+  const { pi, cleanup } = wire();
+  try {
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.equal(calls("stats").length, 1);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /^Store is new \(3 facts\)/);
+
+    // Run 2: no fresh stats call; the note persists (append-only section).
+    const before = calls("stats").length;
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.equal(calls("stats").length, before);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /^Store is new \(3 facts\)/);
+  } finally {
+    delete process.env.TIBERIUS_FAKE_TOTAL;
+    cleanup();
+  }
+});
+
+test("per-run injection: mature store gets no cold note", async () => {
+  const { pi, cleanup } = wire(); // fake stats total defaults to 42
+  try {
+    const ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /Store is new/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_checkpoint: session defaults to the current session", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    const tool = pi.tools.find((t: any) => t.name === "memory_checkpoint");
+    const r = await tool.execute("call1", { op: "set", facts: ["line one"] }, undefined, undefined, makeCtx("sess-42"));
+    assert.equal(r.isError, false);
+    assert.deepEqual(calls("checkpoint").at(-1), ["checkpoint", "set", "sess-42", "line one"]);
+
+    // An explicit session still wins over the current one.
+    const r2 = await tool.execute("call2", { op: "show", session: "other" }, undefined, undefined, makeCtx("sess-42"));
+    assert.equal(r2.isError, false);
+    assert.deepEqual(calls("checkpoint").at(-1), ["checkpoint", "show", "other"]);
   } finally {
     cleanup();
   }
