@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+node_modules/
 opencode/node_modules/
 pi/node_modules/
 build/
