@@ -46,6 +46,9 @@ Steps:
    unsure, report-only. Keep writes minimal — the spike of record (doc,
    "Spike" section) is the size template: 3 small evidence-backed writes.
 5. Retention: `tiberius dream prune --days 14`.
+6. Share reconciliation: any shared fact (origin `shared:*`) this pass
+   superseded or removed becomes a `retract` in the next share bundle
+   (docs/dream-share.md).
 
 Your final response is a morning report (it is the cron output, so it is
 the only report): events processed, each fact changed (id + what + why),

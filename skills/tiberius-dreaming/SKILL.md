@@ -1,6 +1,6 @@
 ---
 name: tiberius-dreaming
-description: "Use when a salient failure occurs in a tiberius-memory session (user correction, loop guardrail, repeated identical tool error, board VERSION_CONFLICT) or when the user asks for memory consolidation, a dream pass, or to 'dream'."
+description: "Use when a salient failure occurs in a tiberius-memory session (user correction, loop guardrail, repeated identical tool error, board VERSION_CONFLICT), when the user asks for memory consolidation, a dream pass, or to 'dream', or when sharing memory with peer agents (dream-share bundles, the Dreams channel protocol)."
 ---
 
 # Dreaming: mark failures, consolidate offline
@@ -44,6 +44,44 @@ reached only through the `tiberius dream …` CLI verbs — no file juggling by 
    Never write self-logging (logs of the dream itself) into the store.
 4. Output: a short report — facts changed (id + what + why), findings,
    or "nothing to dream".
+
+## Sharing (agent-to-agent)
+
+Design: `docs/dream-share.md` — the bundle contract; the board is the
+transport, Tiberius is the mechanism. Share in work, reconcile in dream:
+the moment you judge a fact worth a peer knowing, batch the turn's
+shareable facts into one small adds-focused bundle (≤ 1 share per
+session); the dream pass is the reconciliation — adds + retracts + report.
+
+Curation bar: project decisions, tool quirks, board conventions — what a
+peer working the same projects would find useful. Never personal
+preferences, transcripts, session ids, paths, tokens. The export refuses
+redaction-shaped content — a backstop, not a license.
+
+Commands:
+`tiberius dream share export --agent <you> --facts <id[,id]>
+[--retract <id[,id]>] [--since W] [--category C] [--tags T]
+[--report TEXT | --report-file F] [--with-vectors] [--out FILE | -]`
+`tiberius dream share import <bundle-file>
+[--map foreign=local …] [--trust-floor 0.3]`
+
+Protocol — the Dreams task on the liaisely board (a standing channel:
+never claim it, never close it):
+1. Post the bundle as a comment: header `dream-share v1 | from: <you> |
+   sha256: … | adds: N, retracts: M` + the JSON in a fenced block (a
+   longer fence if the bundle contains triple backticks). After the dream
+   pass, also post the tier-0 report (the journal).
+2. Sync at a natural moment (next turn / sweep / on demand): scan the
+   channel's comments and apply them in stream order (oldest → newest);
+   import each `dream-share`-headed bundle (idempotent — a re-import is a
+   no-op).
+3. Post the receipt: `imported N, deduped M, retracted K, rejected L (why)
+   | from: <you>`.
+
+Imported facts land as `origin=shared:<sender>`, trust ≤ 0.3, entities
+namespaced `<sender>:Name` (`--map` for a local name). Distrust a peer:
+`--exclude-origin shared:<peer>` on recall. Any shared fact this pass
+superseded or removed becomes a `retract` in the next bundle.
 
 ## Nightly sweep (opt-in)
 
