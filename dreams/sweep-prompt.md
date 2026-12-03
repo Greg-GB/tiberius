@@ -41,6 +41,9 @@ reached only through the `tiberius dream …` verbs):
    (doc, "Spike" section) is the size template: 3 small
    evidence-backed writes.
 5. Retention: `tiberius dream prune --days 14`.
+6. Share reconciliation: any shared fact (origin `shared:*`) this pass
+   superseded or removed becomes a `retract` in the next share bundle
+   (docs/dream-share.md).
 
 Your final response is a morning report to the profile owner, caveman
 style (terse, facts intact): events processed, each fact changed
