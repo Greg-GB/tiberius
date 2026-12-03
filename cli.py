@@ -27,6 +27,8 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli dream done <mark_id>
   python3 -m tiberius.cli dream prune [--days 14]
   python3 -m tiberius.cli dream target [--project PROFILE]   (docs/dreaming.md)
+  python3 -m tiberius.cli dream share export --agent NAME --facts ID[,ID] [--retract ID[,ID]] [--since W] [--category C] [--tags T] [--report TEXT | --report-file F] [--with-vectors] [--out FILE | -]
+  python3 -m tiberius.cli dream share import FILE [--map FOREIGN=LOCAL ...] [--trust-floor 0.3]   (docs/dream-share.md)
 
 DB path: --db > $TIBERIUS_DB > ~/.tiberius/memory.db. All output is JSON on stdout.
 Dream queue path: --dream-db > $TIBERIUS_DREAM_DB > $HERMES_HOME/dream.db
@@ -45,7 +47,7 @@ from pathlib import Path
 
 from .brief import brief
 from .drift import drift
-from .dream import EVENTS, DreamQueue, compose_target, resolve_dream_db_path
+from .dream import EVENTS, DreamQueue, compose_target, export_bundle, import_bundle, resolve_dream_db_path
 from .retrieval import FactRetriever
 from .store import MemoryStore, extract_statements, BROAD_TRUST
 
@@ -92,6 +94,78 @@ def _dream(args: argparse.Namespace) -> int:
     except (ValueError, sqlite3.Error) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1
+
+
+def _dream_share(args: argparse.Namespace) -> int:
+    """The dream-share exchange verbs (docs/dream-share.md). ``export`` curates a
+    bundle from the memory store; ``import`` applies one (adds + retracts, one
+    behavior). Same JSON contract as the rest of the CLI: JSON on stdout, exit 1
+    with {"error": ...} on failure. Dispatched before the dream queue opens: a
+    share touches the memory store, never the queue file."""
+    store = MemoryStore(db_path=_db_path(args))
+    try:
+        if args.share_op == "export":
+            # A share is always curated: at least one selection is required —
+            # explicit ids and/or a --since/--category/--tags window. There is
+            # no whole-store default on purpose.
+            ids: set[int] = set()
+            if args.facts:
+                ids |= {int(x) for x in args.facts.split(",") if x.strip()}
+            if args.since or args.category or args.tags:
+                want_tags = {t.strip() for t in (args.tags or "").split(",") if t.strip()}
+                for r in store.list_facts(category=args.category, since=args.since,
+                                          limit=10**6, order="recent"):
+                    have = {t.strip() for t in (r["tags"] or "").split(",") if t.strip()}
+                    if want_tags and not (want_tags & have):
+                        continue
+                    ids.add(r["fact_id"])
+            if not ids:
+                raise ValueError("no selection: pass --facts and/or --since/--category/--tags "
+                                 "(a share is always curated — no whole-store default)")
+            if args.report is not None and args.report_file is not None:
+                raise ValueError("pass exactly one of --report / --report-file")
+            if args.report_file is not None:
+                report = Path(args.report_file).read_text(encoding="utf-8").strip()
+            elif args.report is not None:
+                report = args.report.strip()
+            else:
+                raise ValueError("a share needs a report: pass --report TEXT or --report-file F")
+            if not report:
+                raise ValueError("report must not be empty")
+            retracts = []
+            if args.retract:
+                for rid in (int(x) for x in args.retract.split(",") if x.strip()):
+                    row = store._one("SELECT content FROM facts WHERE fact_id = ?", (rid,))
+                    if row is None:
+                        raise ValueError(f"retract fact_id {rid} not found")
+                    retracts.append(row["content"])
+            bundle, stats = export_bundle(store, agent=args.agent, facts=sorted(ids), report=report,
+                                          dim=store.hrr_dim, with_vectors=args.with_vectors,
+                                          retracts=retracts)
+            if args.out and args.out != "-":
+                Path(args.out).write_text(json.dumps(bundle) + "\n", encoding="utf-8")
+                print(json.dumps({"written": args.out, "facts": len(bundle["adds"]),
+                                  "retracts": len(bundle["retracts"]),
+                                  "excluded": len(stats["excluded"]), "missing": stats["missing"]}))
+            else:
+                print(json.dumps(bundle))
+            return 0
+        bundle = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        mapping = {}
+        for pair in args.map:
+            if "=" not in pair:
+                raise ValueError(f"--map expects FOREIGN=LOCAL, got {pair!r}")
+            foreign, local = pair.split("=", 1)
+            if not foreign.strip() or not local.strip():
+                raise ValueError(f"--map expects non-empty FOREIGN=LOCAL, got {pair!r}")
+            mapping[foreign.strip()] = local.strip()
+        print(json.dumps(import_bundle(store, bundle, mapping=mapping, trust_floor=args.trust_floor)))
+        return 0
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 1
+    finally:
+        store.close()
 
 
 def _row(r) -> dict:
@@ -391,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # dream: the offline consolidation pass's mark queue (docs/dreaming.md).
     # A dedicated file, never the memory store — see dream.py's header for why.
-    d = sub.add_parser("dream", help="dream mark queue: mark/list/done/prune/target (docs/dreaming.md)")
+    d = sub.add_parser("dream", help="dream: mark queue (mark/list/done/prune/target) + share exchange (docs/dreaming.md, docs/dream-share.md)")
     dsub = d.add_subparsers(dest="dream_op", required=True)
     dm = dsub.add_parser("mark", help="record one mark (idempotent per source+session+event+turn)")
     dm.add_argument("--source", required=True, help="writer (hermes | opencode)")
@@ -409,8 +483,28 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--days", type=int, default=14)
     dt = dsub.add_parser("target", help="focus set for the pass: drift + hygiene + contradict + stats, one bundle")
     dt.add_argument("--project", help="project name for the drift side (the profile name; omit = no drift section)")
+    ds = dsub.add_parser("share", help="agent-to-agent bundle exchange: export/import (docs/dream-share.md)")
+    ssub = ds.add_subparsers(dest="share_op", required=True)
+    se = ssub.add_parser("export", help="curate an outgoing bundle (JSON on stdout, or --out FILE)")
+    se.add_argument("--agent", required=True, help="the sender's name (the receiver stamps rows shared:<agent>)")
+    se.add_argument("--facts", help="selection: comma-separated fact ids to share (e.g. 12,17)")
+    se.add_argument("--since", help="selection: facts created at or after (ISO YYYY-MM-DD[ HH:MM:SS] UTC or relative 30m/2h/7d/2w)")
+    se.add_argument("--category", help="selection: only this fact category")
+    se.add_argument("--tags", help="selection: facts tagged with any of the comma-separated tags")
+    se.add_argument("--retract", help="comma-separated fact ids to retract (resolved to content strings; the receiver deletes only its shared:<agent> copies)")
+    se.add_argument("--report", help="one-paragraph human context for the receiver (exactly one of --report/--report-file)")
+    se.add_argument("--report-file", help="read the report text from this file (exactly one of --report/--report-file)")
+    se.add_argument("--with-vectors", action="store_true", help="include base64 HRR vector blobs (verify-only on import)")
+    se.add_argument("--out", default="-", help="write the bundle to FILE instead of stdout ('-')")
+    si = ssub.add_parser("import", help="apply an incoming bundle: adds + retracts, one behavior")
+    si.add_argument("file", help="path to the bundle JSON")
+    si.add_argument("--map", action="append", default=[], metavar="FOREIGN=LOCAL",
+                    help="map a peer entity name to a local name (repeatable; unmapped names arrive as <from>:Name)")
+    si.add_argument("--trust-floor", type=float, default=0.3, help="imported trust = min(sent, floor) (default 0.3)")
 
     a = p.parse_args(argv)
+    if a.cmd == "dream" and a.dream_op == "share":
+        return _dream_share(a)  # memory store only — before the dream queue opens
     if a.cmd == "dream":
         return _dream(a)
     if a.cmd in ("search", "brief", "reason", "contradict", "list"):

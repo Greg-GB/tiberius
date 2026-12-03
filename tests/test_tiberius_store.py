@@ -266,6 +266,44 @@ def test_entity_resolution_is_case_insensitive(tmp_path, db_path):
     store.close()
 
 
+def test_explicit_entities_links_exactly_those(tmp_path, db_path):
+    """entities=[...] links exactly the given names: no regex extraction (which would also
+    capture 'alice' and 'bob'), so the sender's list is authoritative (docs/dream-share.md)."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    fid = store.add_fact("Alice and Bob run the cache server", entities=["server", "acme-pair"])
+    linked = {r["name"].lower() for r in store._conn.execute(
+        "SELECT e.name FROM entities e JOIN fact_entities fe ON fe.entity_id = e.entity_id "
+        "WHERE fe.fact_id = ?", (fid,))}
+    assert linked == {"server", "acme-pair"}
+    all_names = {r["name"].lower() for r in store._conn.execute("SELECT name FROM entities")}
+    assert all_names == {"server", "acme-pair"}  # no 'alice'/'bob' from extraction
+    store.close()
+
+
+def test_explicit_entities_case_variant_joins_canonical_without_alias(tmp_path, db_path):
+    """A case variant in the explicit list resolves to the canonical entity (NOCASE) and records
+    no alias: alias recording stays an extraction-path feature ('X aka Y')."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    fid1 = store.add_fact("Acme ships the dashboard", entities=["Acme"])
+    fid2 = store.add_fact("acme keeps the cache warm", entities=["acme"])
+    row = store._one("SELECT name, aliases FROM entities WHERE lower(name) = 'acme'")
+    assert row["name"] == "Acme" and row["aliases"] == ""
+    linked = {r["entity_id"] for r in store._conn.execute(
+        "SELECT entity_id FROM fact_entities WHERE fact_id IN (?, ?)", (fid1, fid2))}
+    assert len(linked) == 1  # both facts on the one canonical entity
+    store.close()
+
+
+def test_explicit_entities_empty_list_links_nothing(tmp_path, db_path):
+    """entities=[] is a real value (a bundle fact with no entities): it suppresses extraction
+    entirely; only entities=None keeps the current extraction behavior."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    fid = store.add_fact("Alice and Bob run the cache server", entities=[])
+    assert store._one("SELECT COUNT(*) AS c FROM fact_entities WHERE fact_id = ?", (fid,))["c"] == 0
+    assert store._one("SELECT COUNT(*) AS c FROM entities")["c"] == 0
+    store.close()
+
+
 def test_backfill_computes_vectors_for_null_rows(tmp_path, db_path):
     """Facts stored while HRR was unavailable (or imported pre-HRR) get vectors
     on the next fresh open, and their category bank is rebuilt."""

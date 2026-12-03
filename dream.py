@@ -24,12 +24,15 @@ The dreamer itself is still an LLM agent with the existing ``fact_store``
 tools — this module mechanizes the queue plumbing and the target
 composition; the verify-and-repair judgment stays with the model.
 
-Stdlib only (sqlite3); no agent-framework imports (core stays harness-free).
+Stdlib only; no agent-framework imports (core stays harness-free).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -242,3 +245,251 @@ def compose_target(ret, store, project: str | None = None) -> dict:
         "contradictions": ret.contradict(),
         "stats": store.stats(),
     }
+
+
+# -- dream-share: the bundle exchange (docs/dream-share.md) -------------------
+#
+# The board is the transport; the bundle is the payload. A bundle is
+# text-only memory: the receiver RECOMPUTES every fact vector from content +
+# entity names (atoms are content-addressed SHA-256, so all stores share one
+# key space); a shipped vector blob is verify-only integrity, never stored.
+#
+# The security rules the mechanics below implement:
+# - no relay: export drops facts whose origin starts with 'shared:' (a peer's
+#   fact re-shared as ours arrives downstream with the wrong provenance and a
+#   re-floored trust);
+# - redaction: export REFUSES (raises) when a fact carries path/token/email
+#   shapes — content is never silently scrubbed;
+# - trust floor: imported trust = min(sent, trust_floor) — a peer cannot
+#   inflate trust;
+# - namespacing: a peer's entities arrive as '<from>:Name' unless the
+#   importer maps them to local names;
+# - scoped retracts: a retract deletes only facts the same peer added.
+
+BUNDLE_SCHEMA = 1
+TRUST_FLOOR_DEFAULT = 0.3
+BUNDLE_MAX_ADDS = 50  # comfortably inside one board comment; bigger shares chunk into multiple bundles
+_SHARED_ORIGIN_PREFIX = "shared:"
+_VECTOR_ATOL = 1e-4  # float32 round-trip is ~4e-7; a real mismatch moves phases by orders of magnitude
+
+_REDACTION_PATTERNS = (
+    ("path", re.compile(
+        r"(/home/[^/\s]+/[\w./-]+|/root/[\w./-]+|/Users/[^/\s]+/[\w./-]+"
+        r"|/(?:usr|var|etc|opt|tmp|sys|dev|bin|lib|boot|mnt|srv|run|proc)(?:/[\w.-]+)+)")),
+    ("token", re.compile(r"\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})\b")),
+    ("email", re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")),
+)
+
+
+class RedactionError(ValueError):
+    """A fact to be shared carries personal material (a path, token, or email
+    shape). The export is refused WHOLESALE: the offending items are reported
+    and the content is never silently scrubbed (scrubbing is how secrets leak
+    in fragments)."""
+
+    def __init__(self, offending: list[tuple[str, str]]):
+        self.offending = offending  # (kind, matched text)
+        super().__init__("refusing to export; offending: " + "; ".join(f"{kind}: {text!r}" for kind, text in offending))
+
+
+def canonical_json(obj) -> str:
+    """Canonical form for hashing: sorted keys, tight separators, ASCII
+    escapes — byte-identical across processes, platforms, and Python versions."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def bundle_sha(adds: list, retracts: list) -> str:
+    """sha256 of the canonical JSON of the memory payload — adds + retracts
+    ONLY (metadata fields never affect the bundle's identity)."""
+    return hashlib.sha256(canonical_json({"adds": adds, "retracts": retracts}).encode("utf-8")).hexdigest()
+
+
+def _redaction_hits(text: str) -> list[tuple[str, str]]:
+    """(kind, match) pairs for every redaction pattern hit, line by line."""
+    hits = []
+    for line in text.splitlines():
+        for kind, pat in _REDACTION_PATTERNS:
+            m = pat.search(line)
+            if m:
+                hits.append((kind, m.group(0)))
+    return hits
+
+
+def export_bundle(store, *, agent: str, facts: list, report: str, dim: int,
+                  with_vectors: bool = False, retracts: list[str] | None = None) -> tuple[dict, dict]:
+    """Curate an outgoing bundle (v1) from a caller-curated selection.
+
+    ``facts`` is a list of fact_ids to share (the CLI requires at least one —
+    there is no whole-store default). Each fact's linked entity names travel
+    verbatim; the receiver namespaces them. ``retracts`` are full content
+    strings the sender retracted (the dream-pass reconciliation).
+
+    Refusals raise, never scrub:
+    - ``RedactionError`` when any add or retract carries a path/token/email
+      shape (the offending items are on the exception);
+    - ``ValueError`` on an empty agent/facts.
+
+    No relay: facts whose origin starts with ``shared:`` are EXCLUDED — they
+    are reported in ``stats["excluded"]``, not dropped silently.
+
+    Returns ``(bundle, stats)``; the bundle is the JSON-ready v1 dict, stats
+    is ``{"excluded": [...], "missing": [...]}`` for the caller's report."""
+    if not isinstance(agent, str) or not agent:
+        raise ValueError("agent must be a non-empty string")
+    if not isinstance(report, str):
+        raise ValueError("report must be a string")
+    ids = [int(f) for f in facts]
+    if not ids:
+        raise ValueError("facts must be a non-empty selection (no whole-store default)")
+    if not isinstance(dim, int) or dim <= 0:
+        raise ValueError("dim must be a positive int")
+    retracts = [r for r in (retracts or []) if isinstance(r, str) and r.strip()]
+
+    adds: list[dict] = []
+    stats: dict = {"excluded": [], "missing": []}
+    for fid in ids:
+        row = store._conn.execute(  # same-package core access (queue and store are one engine)
+            "SELECT fact_id, content, category, tags, trust_score, origin, created_at, updated_at, hrr_vector "
+            "FROM facts WHERE fact_id = ?", (fid,))
+        row = row.fetchone()
+        if row is None:
+            stats["missing"].append(fid)
+            continue
+        if row["origin"] is not None and row["origin"].startswith(_SHARED_ORIGIN_PREFIX):
+            stats["excluded"].append({"fact_id": fid, "origin": row["origin"],
+                                      "content": row["content"][:80]})
+            continue
+        add = {
+            "content": row["content"],
+            "entities": [r["name"] for r in store._conn.execute(
+                "SELECT e.name FROM entities e JOIN fact_entities fe ON fe.entity_id = e.entity_id "
+                "WHERE fe.fact_id = ? ORDER BY e.name", (fid,))],
+            "tags": row["tags"] or "",
+            "category": row["category"] or "general",
+            "trust": row["trust_score"],
+            "origin": row["origin"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if with_vectors and row["hrr_vector"] is not None:
+            add["vector"] = base64.b64encode(row["hrr_vector"]).decode("ascii")
+        adds.append(add)
+
+    if len(adds) > BUNDLE_MAX_ADDS:
+        raise ValueError(f"bundle has {len(adds)} adds; the cap is {BUNDLE_MAX_ADDS} per bundle — "
+                         "chunk the share into multiple bundles")
+    offending: list[tuple[str, str]] = []
+    for add in adds:
+        offending += _redaction_hits(add["content"])
+    for content in retracts:
+        offending += _redaction_hits(content)
+    if offending:
+        raise RedactionError(offending)
+
+    bundle = {
+        "schema": BUNDLE_SCHEMA,
+        "from": agent,
+        "dim": dim,
+        "ts": _now(),
+        "sha256": bundle_sha(adds, retracts),
+        "report": report,
+        "adds": adds,
+        "retracts": retracts,
+    }
+    return bundle, stats
+
+
+def import_bundle(store, bundle: dict, *, mapping: dict | None = None,
+                  trust_floor: float = TRUST_FLOOR_DEFAULT, verify_vectors: bool = True) -> dict:
+    """Apply an incoming bundle (v1) to the local store.
+
+    Whole-bundle rejections (``ValueError``): unknown schema, dim mismatch,
+    sha256 mismatch (payload altered in transit). Per-add rejections (counted,
+    not raised): empty content, or a shipped vector blob that fails verify
+    against a fresh ``encode_fact`` of the SENDER'S names (integrity check —
+    the local vector is always recomputed from the local, namespaced entity
+    names by the store itself).
+
+    Per add: upsert via the explicit-entity ``add_fact`` — an existing row is
+    untouched, so local trust/feedback are never overwritten by the sender's
+    numbers; entities namespaced ``<from>:Name`` unless ``mapping`` gives a
+    local name; trust = min(sent, trust_floor); origin stamped
+    ``shared:<from>``.
+
+    Per retract: delete matching-content facts where ``origin =
+    'shared:<from>'`` ONLY — a peer can retract what it added, nothing else.
+
+    Idempotent on (schema, from, sha) with no cursor state: a re-import finds
+    every add already present (deduped) and nothing left to retract.
+
+    Returns ``{added, deduped, retracted, rejected, mapped, notes}``;
+    ``mapped`` is the sender-name -> local-name resolution actually applied."""
+    if bundle.get("schema") != BUNDLE_SCHEMA:
+        raise ValueError(f"unknown bundle schema {bundle.get('schema')!r} (this importer speaks v{BUNDLE_SCHEMA})")
+    from_ = bundle.get("from")
+    if not isinstance(from_, str) or not from_:
+        raise ValueError("bundle is missing a valid 'from'")
+    if bundle.get("dim") != store.hrr_dim:
+        raise ValueError(f"bundle dim {bundle.get('dim')!r} != store dim {store.hrr_dim}")
+    adds = bundle.get("adds") or []
+    retracts = bundle.get("retracts") or []
+    if bundle.get("sha256") != bundle_sha(adds, retracts):
+        raise ValueError("bundle sha256 mismatch (payload altered in transit)")
+
+    from . import holographic as hrr  # local: numpy degrades to a skip-note, not an ImportError
+    mapping = mapping or {}
+    origin = f"{_SHARED_ORIGIN_PREFIX}{from_}"
+    result: dict = {"added": 0, "deduped": 0, "retracted": 0, "rejected": 0, "mapped": {}, "notes": []}
+    notes: set[str] = set()
+
+    for add in adds:
+        if not isinstance(add, dict):
+            result["rejected"] += 1
+            continue
+        content = (add.get("content") or "").strip()
+        if not content:
+            result["rejected"] += 1
+            continue
+        if verify_vectors:
+            ok = True
+            blob_b64 = add.get("vector")
+            if blob_b64:
+                if not hrr._HAS_NUMPY:
+                    notes.add("numpy unavailable: shipped vector verification skipped")
+                else:
+                    try:
+                        shipped = hrr.bytes_to_phases(base64.b64decode(blob_b64))
+                        recomputed = hrr.encode_fact(content,
+                                                     [e for e in (add.get("entities") or []) if isinstance(e, str)],
+                                                     store.hrr_dim)
+                        ok = shipped.shape == recomputed.shape and bool(
+                            hrr.np.allclose(shipped, recomputed, rtol=0.0, atol=_VECTOR_ATOL))
+                    except (ValueError, TypeError):
+                        ok = False
+            if not ok:
+                result["rejected"] += 1
+                continue
+        sent_entities = [e.strip() for e in (add.get("entities") or []) if isinstance(e, str) and e.strip()]
+        local_entities = []
+        for name in sent_entities:
+            local = mapping.get(name, f"{from_}:{name}")
+            result["mapped"][name] = local
+            local_entities.append(local)
+        sent_trust = add.get("trust")
+        trust = min(sent_trust, trust_floor) if isinstance(sent_trust, (int, float)) else trust_floor
+        if store._one("SELECT fact_id FROM facts WHERE content = ?", (content,)) is not None:
+            result["deduped"] += 1  # upsert: the local row (trust, feedback, timestamps) is untouched
+            continue
+        store.add_fact(content, category=add.get("category") or "general", tags=add.get("tags") or "",
+                       origin=origin, trust=trust, entities=local_entities)
+        result["added"] += 1
+
+    for content in retracts:
+        content = (content or "").strip()
+        if not content:
+            continue
+        cur = store._write("DELETE FROM facts WHERE content = ? AND origin = ?", (content, origin))
+        result["retracted"] += cur.rowcount
+
+    result["notes"] = sorted(notes)
+    return result
