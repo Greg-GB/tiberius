@@ -351,11 +351,14 @@ class MemoryStore:
         return cur
 
     def add_fact(self, content: str, category: str = "general", tags: str = "", origin: str | None = None,
-                 trust: float | None = None) -> int:
+                 trust: float | None = None, entities: list[str] | None = None) -> int:
         """Insert a fact and return its fact_id; on duplicate content (UNIQUE) return the existing fact_id untouched.
         Links extracted entities and rebuilds the category bank. origin (docs/provenance.md) records the writer;
         None keeps the row in the legacy 'unknown' bucket. trust overrides the store default (broad
-        auto-extraction writes at BROAD_TRUST, docs/auto-extract.md)."""
+        auto-extraction writes at BROAD_TRUST, docs/auto-extract.md). entities: a list of names links exactly
+        those — no regex extraction, no alias recording (the cross-agent bundle import path, where the
+        sender's entity names are authoritative, docs/dream-share.md); None (default) keeps the extraction
+        behavior exactly."""
         with self._lock:
             content = content.strip()
             if not content:
@@ -366,7 +369,10 @@ class MemoryStore:
                     (content, category, tags, _clamp_trust(trust) if trust is not None else self.default_trust, origin)).lastrowid  # type: ignore[assignment]
             except sqlite3.IntegrityError:
                 return int(self._one("SELECT fact_id FROM facts WHERE content = ?", (content,))["fact_id"])
-            self._link_entities(fact_id, content)
+            if entities is None:
+                self._link_entities(fact_id, content)
+            else:
+                self._link_explicit_entities(fact_id, entities)
             self._compute_hrr_vector(fact_id, content)
             return fact_id
 
@@ -839,6 +845,19 @@ class MemoryStore:
         for name in self._extract_entities(content, aka_spans):
             self._write("INSERT OR IGNORE INTO fact_entities (fact_id, entity_id) VALUES (?, ?)",
                         (fact_id, self._resolve_entity(name)))
+
+    def _link_explicit_entities(self, fact_id: int, names: list[str]) -> None:
+        """Link the given entity names verbatim: no regex extraction, no AKA clauses, no alias
+        recording. Each name resolves via _resolve_entity (exact NOCASE → alias → create), so a
+        case variant joins the canonical entity. The cross-agent bundle import path uses this —
+        the sender's (namespaced) entity list is authoritative, and re-extracting from the content
+        would recreate un-namespaced entities and cross-wire the shared key space
+        (docs/dream-share.md)."""
+        for name in names:
+            name = name.strip()
+            if name:
+                self._write("INSERT OR IGNORE INTO fact_entities (fact_id, entity_id) VALUES (?, ?)",
+                            (fact_id, self._resolve_entity(name)))
 
     def _resolve_entity(self, name: str) -> int:
         """Return the entity_id for a case-insensitive name or alias match, creating the entity if absent."""
