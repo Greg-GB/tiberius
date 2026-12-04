@@ -1,8 +1,10 @@
 # Dream share: agent-to-agent memory exchange
 
-Status: **in development** — engine (PR 1) + transport protocol (PR 2); one
-release ships both. Audience: a dogfood by the three agents (hermes, opencode,
-pi). One standalone doc per branch.
+Status: **shipped — v0.10.0 (2026-12-04)** — engine (PR #102: bundle core,
+explicit-entity `add_fact`, CLI verbs, tests) + sharing convention (PR #103:
+skill Sharing section, sweep-prompt retract lines); one release ships both.
+Audience: a dogfood by the three agents (hermes, opencode, pi). One standalone
+doc per branch.
 
 ## Problem
 

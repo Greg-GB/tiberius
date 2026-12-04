@@ -13,7 +13,7 @@ AGENTS.md lists the hard invariants; this file explains them.
 | `retrieval.py` | `FactRetriever`: search (with `categories`/`exclude_category`/`origin` pool filters) / probe (single entity or N-entity union via `entities`) / related / reason / contradict; cross-store read-only merge for search/probe (`docs/cross-store.md`) | store, holographic |
 | `brief.py` | `brief()`: token-budgeted context pack — search ∪ probe, dedupe, tiered rank, budget fill; harness-free, wrapped by the CLI subcommand, the OpenCode tool, the Pi tool, and the Hermes provider action | store, retrieval |
 | `drift.py` | `drift()`: two-sided plan/state pack — exact tag+entity plan query, recency-ranked state window, overlap-coefficient echo markers; harness-free, wrapped by the CLI subcommand, the OpenCode tool, the Pi tool, and the Hermes provider action | store, retrieval, brief |
-| `dream.py` | `DreamQueue`: the dream mark store — a dedicated SQLite file (never the memory store, never loose files): idempotent mark upsert, pending/done lifecycle, SQL retention; `compose_target()` composes the pass's focus set from existing primitives (`docs/dreaming.md`) | stdlib only (drift/retrieval passed in, lazy import) |
+| `dream.py` | `DreamQueue`: the dream mark store — a dedicated SQLite file (never the memory store, never loose files): idempotent mark upsert, pending/done lifecycle, SQL retention; `compose_target()` composes the pass's focus set from existing primitives (`docs/dreaming.md`); the agent-to-agent bundle exchange (`export_bundle`/`import_bundle`: versioned JSON adds + retracts, canonical-JSON sha, namespaced peer entities, trust floor, redaction backstop, `docs/dream-share.md`) | stdlib only (drift/retrieval passed in, lazy import) |
 | `provider.py` | Hermes `MemoryProvider` adapter (in-process) | Hermes core + all of the above |
 | `cli.py` | Harness-agnostic JSON CLI (subprocess surface for any harness) | store, retrieval |
 | `opencode/index.ts` | OpenCode V2 plugin: subprocess wrapper around `cli.py` | node, `cli.py` |
@@ -251,7 +251,8 @@ show/entities/related/reason/contradict/add/add-batch/feedback/remove/update/
 supersede/merge/list/stats/checkpoint/extract/hygiene/skill-sync/dream (the
 `dream` group: mark/list/done/prune/target — the mark queue lives in its own
 file, `--dream-db` > `$TIBERIUS_DREAM_DB` > `$HERMES_HOME/dream.db`,
-`docs/dreaming.md`). Contract: **JSON on
+`docs/dreaming.md` — plus `share export/import`, the agent-to-agent bundle
+exchange, `docs/dream-share.md`). Contract: **JSON on
 stdout, exit 0**; errors (unknown fact_id, empty add content, bad `add-batch` item
 (indexed), bare `update`
 with no fields, bad `--since`, sqlite-level failures) are `{"error": ...}` +
