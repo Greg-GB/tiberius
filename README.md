@@ -116,7 +116,10 @@ Files:
   `fact_store(action='brief')` — one shared implementation (`docs/brief.md`).
   The dream queue (`dream mark/list/done/prune/target`, `docs/dreaming.md`)
   is a CLI-only surface on its own dedicated 0600 file — never the memory
-  store, never loose files.
+  store, never loose files. The agent-to-agent bundle exchange
+  (`dream share export/import`, `docs/dream-share.md`) is CLI-only too:
+  versioned JSON bundles (adds + retracts), namespaced peer entities, a 0.3
+  trust floor on import, redaction backstop on export.
 - **Skill catalog**: the harness's skills as a second memory corpus — `skill-sync`
   upserts each `SKILL.md` as a `skill`-category fact, both adapters inject a ranked
   skill block (trust floor at session start + per-turn search), and session-end usage
@@ -658,6 +661,8 @@ python3 -m tiberius.cli dream list [--status pending|done] [--limit N]
 python3 -m tiberius.cli dream done <mark_id>
 python3 -m tiberius.cli dream prune [--days 14]
 python3 -m tiberius.cli dream target [--project PROFILE]
+python3 -m tiberius.cli dream share export --agent NAME [--facts 12,17] [--retract 5] [--report "…"] [--with-vectors] [--out FILE]
+python3 -m tiberius.cli dream share import BUNDLE.json [--map FOREIGN=LOCAL] [--trust-floor 0.3]
 ```
 
 DB path: `--db` > `$TIBERIUS_DB` > `~/.tiberius/memory.db`. All output is JSON.
