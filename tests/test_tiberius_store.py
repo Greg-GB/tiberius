@@ -256,6 +256,42 @@ def test_entity_extraction_drops_label_junk_acronym_plurals_and_skill_titles(tmp
     store.close()
 
 
+def test_entity_extraction_drops_apostrophe_contraction_run_on(tmp_path, db_path):
+    """Apostrophes in contractions/possessives are not quote delimiters: the prose between
+    two of them must not be captured as one giant 'quoted' entity (the old bare "'([^']+)'"
+    swallowed whole clauses). Proper nouns around them are unaffected."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    store.add_fact("Alice's decision locked in: it's per-board only, Robert agreed")
+    names = {r["name"].lower() for r in store._conn.execute("SELECT name FROM entities").fetchall()}
+    assert {"alice", "robert"} <= names
+    assert not any(len(n) > 15 for n in names), f"apostrophe run-on leaked: {names}"
+    store.close()
+
+
+def test_entity_extraction_caps_overlong_quoted_spans(tmp_path, db_path):
+    """A quoted span longer than the entity cap is prose, not a name: dropped, while a short
+    quoted term and the surrounding proper noun are kept."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    long_span = "prose clause " * 10  # 130 chars, past _ENTITY_MAX_CHARS
+    store.add_fact(f'Alice quoted "{long_span}" and said "Redis" too')
+    names = {r["name"].lower() for r in store._conn.execute("SELECT name FROM entities").fetchall()}
+    assert "alice" in names and "redis" in names
+    assert not any(len(n) > 80 for n in names), f"overlong entity leaked: {names}"
+    store.close()
+
+
+def test_entity_extraction_drops_function_word_initial_runs(tmp_path, db_path):
+    """Bare function words are stopwords: a capitalized multi-word run starting with one
+    ('The Graphite') is sentence-initial junk and dropped, while the bare proper noun
+    ('Graphite') elsewhere in the fact survives."""
+    store = MemoryStore(db_path, hrr_dim=64)
+    store.add_fact("The Graphite build sits on the bench and Graphite serves the cluster")
+    names = {r["name"].lower() for r in store._conn.execute("SELECT name FROM entities").fetchall()}
+    assert "the graphite" not in names
+    assert "graphite" in names
+    store.close()
+
+
 def test_entity_resolution_is_case_insensitive(tmp_path, db_path):
     """'alice johnson' resolves to the existing 'Alice Johnson' entity, never creates a duplicate
     (contract behind the COLLATE NOCASE lookup)."""

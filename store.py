@@ -100,7 +100,13 @@ _HELPFUL_DELTA, _UNHELPFUL_DELTA = 0.05, -0.10
 # "X aka Y" is handled separately by _link_entities as primary + alias.
 _RE_MULTI_WORD_ENTITY = re.compile(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b')
 _RE_SINGLE_WORD_ENTITY = re.compile(r'\b([A-Z][a-zA-Z0-9]{3,})\b')
-_RE_QUOTED = (re.compile(r'"([^"]+)"'), re.compile(r"'([^']+)'"))
+# A single-quote span must not be letter-adjacent: the apostrophe in a contraction or
+# possessive ("it's ... the board's gate") is not a quote delimiter. The old bare
+# "'([^']+)'" matched the prose between two apostrophes as one giant "quoted term".
+_RE_QUOTED = (re.compile(r'"([^"]+)"'), re.compile(r"(?<![A-Za-z])'([^']+)'(?![A-Za-z])"))
+# An entity is a short name; a candidate past these caps is a prose/quote span, not a thing.
+_ENTITY_MAX_CHARS = 80
+_ENTITY_MAX_WORDS = 10
 # Common English words that get capitalized (sentence starts, label words, pronouns, auxiliaries, frequent
 # verbs): a single-word candidate in this set is not a proper noun, and a multi-word candidate STARTING with
 # one of these is sentence-initial junk ("In The", "We Decided"). Quoted terms skip the filter (explicit
@@ -124,6 +130,7 @@ _ENTITY_STOPWORDS = frozenset("""
     monitor neutral nightly optimize orchestrate parallel protocol read records restart review reviewer
     rule send spec standing status stock terse throwaway token track triage turn validate watch weekly
     workers
+    the a an of in on at to per via local swapping
 """.split())
 # AKA: 'X aka Y' — X is a capitalized proper-noun run (greedy \w+ swallowed whole clauses: "Alice told the team
 # that TestCorp"); Y is one word (multi-word aliases miss — regex ceiling). Lowercase 'aka' only.
@@ -829,6 +836,8 @@ class MemoryStore:
             raw += [m.group(1) for m in pattern.finditer(text) if outside(m)]
         uniq: dict[str, str] = {}  # lower-cased key -> first-seen spelling, insertion-ordered
         for name in filter(None, (n.strip() for n in raw)):
+            if len(name) > _ENTITY_MAX_CHARS or len(name.split()) > _ENTITY_MAX_WORDS:
+                continue  # run-on prose span swallowed by a quote/contraction, not an entity name
             uniq.setdefault(name.lower(), name)
         return list(uniq.values())
 
