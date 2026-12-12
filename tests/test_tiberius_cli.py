@@ -582,3 +582,29 @@ def test_cli_search_filler_gate(tmp_path, capsys):
     # bypass: gate off -> the search runs (honest empty for 'sure'), no marker
     out = _run(capsys, "--db", db, "search", "sure", "--no-filler-gate")
     assert "filler_gated" not in out
+
+
+def test_cli_reextract_dry_run_then_apply(tmp_path, capsys):
+    """docs/reextract.md: reextract is dry-run by default (report only); --apply
+    rebuilds the links and prunes the orphaned junk entity."""
+    db = str(tmp_path / "rx.db")
+    out = _run(capsys, "--db", db, "add", "The AcmeWidget ships to the docks on Tuesdays.")
+    fid = out["fact_id"]
+    # inject a legacy junk link (old-resolver style) straight into the store
+    import sqlite3
+    conn = sqlite3.connect(db)
+    cur = conn.execute("INSERT INTO entities (name) VALUES (?)", ("(the project",))
+    eid = cur.lastrowid
+    conn.execute("INSERT OR IGNORE INTO fact_entities (fact_id, entity_id) VALUES (?, ?)", (fid, eid))
+    conn.commit()
+    conn.close()
+
+    out = _run(capsys, "--db", db, "reextract")
+    assert out["mode"] == "dry_run" and out["links_dropped"] == 1
+    assert out["top_dropped"] == [{"name": "(the project", "facts": 1}]
+
+    out = _run(capsys, "--db", db, "reextract", "--apply")
+    assert out["mode"] == "apply" and out["facts_reextracted"] == 1 and out["orphans_pruned"] == 1
+
+    entities = {e["name"] for e in _run(capsys, "--db", db, "entities")}
+    assert "(the project" not in entities and "AcmeWidget" in entities

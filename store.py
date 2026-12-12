@@ -804,6 +804,87 @@ class MemoryStore:
             cur = self._conn.execute("DELETE FROM entities WHERE entity_id NOT IN (SELECT entity_id FROM fact_entities)")
             return cur.rowcount or 0
 
+    def reextract_entities(self, fact_id: int | None = None, dry_run: bool = False) -> dict:
+        """Rebuild entity links from fact content — the cleanup path for links written
+        by the old over-extracting resolver (docs/reextract.md). For each target fact:
+        delete its fact_entities links, re-run extraction on the content, re-link;
+        entities left with zero links are then pruned. fact_id=None targets every LIVE
+        (non-superseded) fact.
+
+        Skip rule: facts linked to any NAMESPACED entity (a name containing ':') are
+        left untouched — those links were written explicitly (dream-share bundle import,
+        docs/dream-share.md) and regex re-extraction would drop the peer namespace and
+        cross-wire the shared key space.
+
+        dry_run computes the diff WITHOUT writing: names resolve against existing
+        entities only (nothing is created), and the report carries the number of facts
+        whose link set would change plus the top entity names that would be dropped.
+        Returns {"mode", "facts_scanned", ...} — apply adds "facts_reextracted" and
+        "orphans_pruned"; dry_run adds "facts_would_change", "links_dropped",
+        "links_would_add" (incl. names that would be created), "top_dropped"."""
+        with self._lock:
+            if fact_id is not None:
+                rows = self._conn.execute(
+                    "SELECT fact_id, content FROM facts WHERE fact_id = ? AND superseded_at IS NULL",
+                    (fact_id,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT fact_id, content FROM facts WHERE superseded_at IS NULL").fetchall()
+            current = {r["fact_id"]: {fe["entity_id"] for fe in self._conn.execute(
+                "SELECT entity_id FROM fact_entities WHERE fact_id = ?", (r["fact_id"],))}
+                for r in rows}
+            # namespaced links mark dream-share (or otherwise explicit) facts — never touch
+            named = {r["entity_id"]: r["name"] for r in
+                     self._conn.execute("SELECT entity_id, name FROM entities").fetchall()}
+            targets = [r for r in rows
+                       if not any(":" in named.get(eid, "") for eid in current[r["fact_id"]])]
+            skipped = len(rows) - len(targets)
+
+            dropped_counts: dict[str, int] = {}
+            changed = dropped = would_add = 0
+            for r in targets:
+                content = r["content"]
+                aka_spans = tuple(m.span() for m in _RE_AKA.finditer(content))
+                names = [m.group(1).strip() for m in _RE_AKA.finditer(content)
+                         if m.group(1).strip() and m.group(2).strip()
+                         and m.group(1).strip().lower() != m.group(2).strip()]
+                names += self._extract_entities(content, aka_spans)
+                new_ids, unresolved = set(), []
+                for name in names:
+                    row = None
+                    for sql in _ENTITY_LOOKUPS:
+                        row = self._one(sql, (name,))
+                        if row is not None:
+                            break
+                    if row is None:
+                        unresolved.append(name)
+                    else:
+                        new_ids.add(int(row["entity_id"]))
+                cur_ids = current[r["fact_id"]]
+                if new_ids != cur_ids or unresolved:
+                    changed += 1
+                for eid in cur_ids - new_ids:
+                    n = named.get(eid, "?")
+                    dropped_counts[n] = dropped_counts.get(n, 0) + 1
+                dropped += len(cur_ids - new_ids)
+                would_add += len(new_ids - cur_ids) + len(unresolved)
+
+            if dry_run:
+                top = [{"name": n, "facts": c} for n, c in
+                       sorted(dropped_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+                return {"mode": "dry_run", "facts_scanned": len(rows), "skipped_namespaced": skipped,
+                        "facts_would_change": changed, "links_dropped": dropped,
+                        "links_would_add": would_add, "top_dropped": top}
+
+            reextracted = 0
+            for r in targets:
+                self._write("DELETE FROM fact_entities WHERE fact_id = ?", (r["fact_id"],))
+                self._link_entities(r["fact_id"], r["content"])
+                reextracted += 1
+            pruned = self.prune_orphan_entities()
+            return {"mode": "apply", "facts_scanned": len(rows), "skipped_namespaced": skipped,
+                    "facts_reextracted": reextracted, "orphans_pruned": pruned}
+
     def record_feedback(self, fact_id: int, helpful: bool) -> dict:
         """Adjust trust asymmetrically: helpful -> +0.05 and helpful_count += 1; unhelpful -> -0.10.
         Returns {fact_id, old_trust, new_trust, helpful_count}. Raises KeyError if fact_id is unknown."""
