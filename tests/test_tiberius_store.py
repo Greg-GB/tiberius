@@ -1087,3 +1087,101 @@ def test_stats_filler_section_shape(tmp_path, monkeypatch):
         assert store.stats()["filler"] == {"skips_7d": 2}
     finally:
         store.close()
+
+
+def _inject_junk_link(store, fact_id, junk_name):
+    """Simulate a link written by the old over-extracting resolver."""
+    eid = int(store._write("INSERT INTO entities (name) VALUES (?)", (junk_name,)).lastrowid)
+    store._write("INSERT OR IGNORE INTO fact_entities (fact_id, entity_id) VALUES (?, ?)", (fact_id, eid))
+    return eid
+
+
+def test_reextract_dry_run_writes_nothing(tmp_path):
+    """docs/reextract.md: dry_run reports the diff without writing — links and
+    entities are untouched."""
+    store = MemoryStore(str(tmp_path / "rx-dry.db"))
+    try:
+        fid = store.add_fact("The AcmeWidget ships to the docks on Tuesdays.")
+        junk = _inject_junk_link(store, fid, "(the project")
+        out = store.reextract_entities(dry_run=True)
+        assert out["mode"] == "dry_run"
+        assert out["facts_would_change"] == 1 and out["links_dropped"] == 1
+        assert out["top_dropped"] == [{"name": "(the project", "facts": 1}]
+        # nothing written
+        assert store._conn.execute("SELECT COUNT(*) AS n FROM fact_entities WHERE fact_id = ?",
+                                   (fid,)).fetchone()["n"] == 3  # AcmeWidget + Tuesdays + junk still linked
+        assert store._conn.execute("SELECT COUNT(*) AS n FROM entities WHERE name = ?",
+                                   ("(the project",)).fetchone()["n"] == 1
+        assert junk > 0
+    finally:
+        store.close()
+
+
+def test_reextract_apply_cleans_junk_and_prunes(tmp_path):
+    """docs/reextract.md: apply rebuilds links from content — junk links go,
+    entities left with zero links are pruned, legit links survive."""
+    store = MemoryStore(str(tmp_path / "rx-apply.db"))
+    try:
+        fid = store.add_fact("The AcmeWidget ships to the docks on Tuesdays.")
+        junk = _inject_junk_link(store, fid, "(the project")
+        out = store.reextract_entities(fact_id=fid)
+        assert out == {"mode": "apply", "facts_scanned": 1, "skipped_namespaced": 0,
+                       "facts_reextracted": 1, "orphans_pruned": 1}
+        names = {r["name"] for r in store._conn.execute(
+            "SELECT e.name FROM fact_entities fe JOIN entities e ON e.entity_id = fe.entity_id "
+            "WHERE fe.fact_id = ?", (fid,))}
+        assert names == {"AcmeWidget", "Tuesdays"}, "legit links rebuilt, junk link gone"
+        assert store._conn.execute("SELECT COUNT(*) AS n FROM entities WHERE name = ?",
+                                   ("(the project",)).fetchone()["n"] == 0, "orphan junk entity pruned"
+        assert junk > 0
+    finally:
+        store.close()
+
+
+def test_reextract_skips_namespaced_facts(tmp_path):
+    """docs/reextract.md: facts linked to a namespaced entity (dream-share bundle
+    imports) are never touched — regex re-extraction would drop the peer namespace."""
+    store = MemoryStore(str(tmp_path / "rx-ns.db"))
+    try:
+        fid = store.add_fact("The AcmeWidget ships to the docks on Tuesdays.")
+        store._link_explicit_entities(fid, ["opencode:Acme API"])
+        out = store.reextract_entities()
+        assert out["facts_scanned"] == 1 and out["skipped_namespaced"] == 1
+        assert out["facts_reextracted"] == 0, "the namespaced fact is the only one — nothing rebuilt"
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM fact_entities fe JOIN entities e ON e.entity_id = fe.entity_id "
+            "WHERE fe.fact_id = ? AND e.name = 'opencode:Acme API'", (fid,)).fetchone()["n"] == 1
+    finally:
+        store.close()
+
+
+def test_reextract_preserves_aka_aliases(tmp_path):
+    """docs/reextract.md: an 'X aka Y' fact re-links X after rebuild and the alias
+    stays recorded on the entity (aliases live on the entity row, not the link)."""
+    store = MemoryStore(str(tmp_path / "rx-aka.db"))
+    try:
+        fid = store.add_fact("AcmeWidget aka AW ships to the docks on Tuesdays.")
+        out = store.reextract_entities(fact_id=fid)
+        assert out["facts_reextracted"] == 1
+        names = {r["name"] for r in store._conn.execute(
+            "SELECT e.name FROM fact_entities fe JOIN entities e ON e.entity_id = fe.entity_id "
+            "WHERE fe.fact_id = ?", (fid,))}
+        assert names == {"AcmeWidget", "Tuesdays"}
+        aliases = store._conn.execute("SELECT aliases FROM entities WHERE name = 'AcmeWidget'").fetchone()["aliases"]
+        assert "AW" in aliases
+    finally:
+        store.close()
+
+
+def test_reextract_skips_superseded_facts(tmp_path):
+    """docs/reextract.md: superseded rows are history — reextract targets live facts only."""
+    store = MemoryStore(str(tmp_path / "rx-sup.db"))
+    try:
+        fid = store.add_fact("The AcmeWidget ships to the docks on Tuesdays.")
+        store.supersede(fid, "The AcmeWidget ships to the docks on Wednesdays.")
+        out = store.reextract_entities(dry_run=True)
+        assert out["facts_scanned"] == 1, "only the live replacement is scanned; the superseded original is history"
+        assert store.reextract_entities(fact_id=fid, dry_run=True)["facts_scanned"] == 0, \
+            "a targeted reextract of a superseded fact scans nothing"
+    finally:
+        store.close()

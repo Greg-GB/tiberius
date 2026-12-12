@@ -481,6 +481,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--limit", type=int, default=20, help="max items per section (default: 20)")
     s.add_argument("--max-words", type=int, default=200, help="oversized threshold in words (default: 200)")
     s.add_argument("--min-trust", type=float, default=0.45, help="low-trust threshold (default: 0.45)")
+    s = sub.add_parser("reextract", help="rebuild entity links from fact content — cleanup path for links written by the old over-extracting resolver (docs/reextract.md)")
+    s.add_argument("fact_id", nargs="?", type=int, help="one fact (default: every live fact)")
+    s.add_argument("--apply", action="store_true", help="write the rebuild (default: dry-run report, nothing written)")
     s = sub.add_parser("checkpoint", help="session handoff: one active checkpoint per session (docs/checkpoint.md)")
     csub = s.add_subparsers(dest="cp_op", required=True)
     cs = csub.add_parser("set", help="replace the session's checkpoint with 1-8 handoff lines")
@@ -671,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"pruned_orphan_entities": store.prune_orphan_entities()}))
                 return 0
             print(json.dumps(ret.hygiene(limit=a.limit, max_words=a.max_words, min_trust=a.min_trust)))
+            return 0
+        elif a.cmd == "reextract":
+            print(json.dumps(store.reextract_entities(fact_id=a.fact_id, dry_run=not a.apply)))
             return 0
         elif a.cmd == "list":
             rows = store.list_facts(category=a.category, min_trust=a.min_trust, limit=a.top, since=a.since,
