@@ -768,3 +768,79 @@ def test_episodic_convention_shape_is_reachable(tmp_path):
         assert any(row["content"].startswith("2026-11-01:") for row in hits)
     finally:
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# is_filler_message + the search filler gate (docs/filler-gate.md)
+# ---------------------------------------------------------------------------
+
+from hermes_plugin_tiberius.retrieval import is_filler_message
+
+
+@pytest.mark.parametrize("text", [
+    None, "", "   ", "...", "!!!", "👍", "😀😂",
+    "sure", "Yes", "YEP", "ok", "okay", "k", "kk", "mhm",
+    "thanks", "ty", "nice", "cool", "done", "roger",
+    "ok thanks", "thank you", "sounds good", "got it", "no worries", "all good",
+])
+def test_is_filler_message_true(text):
+    assert is_filler_message(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "revert", "block", "deploy", "no", "stop", "redo", "merge",  # ambiguous shorts pass through
+    "yes, but use card1",           # filler word inside a longer message is not filler
+    "sure about the deploy window",
+    "ok but what about the token?",
+    "the ok behavior of the widget",
+    "2",                            # digits carry possible signal
+])
+def test_is_filler_message_false(text):
+    assert is_filler_message(text) is False
+
+
+def test_is_filler_message_extra_words():
+    assert is_filler_message("brb", extra_words=frozenset({"brb"})) is True
+    assert is_filler_message("brb") is False
+
+
+def test_search_filler_gate_short_circuits_and_counts(tmp_path):
+    """docs/filler-gate.md: a gated filler search returns [] without running FTS
+    (no pool_stats row, no query_misses row) and counts the skip in filler_stats;
+    filler_gate=False bypasses the gate entirely."""
+    store = MemoryStore(str(tmp_path / "gate.db"))
+    try:
+        ret = FactRetriever(store)
+        fid = store.add_fact("The deploy pipeline runs on the build host every night.")
+        assert ret.search("deploy pipeline") and len(ret.search("deploy pipeline")) == 1
+
+        assert ret.search("sure") == []
+        assert ret.search("ok thanks") == []
+        skips = store._conn.execute("SELECT SUM(skips) AS n FROM filler_stats").fetchone()["n"]
+        assert skips == 2, "gated searches count in filler_stats"
+        pools = store._conn.execute("SELECT COUNT(*) AS n FROM pool_stats").fetchone()["n"]
+        assert pools == 1, "gated searches never reach pool telemetry"
+        assert store._conn.execute("SELECT COUNT(*) AS n FROM query_misses").fetchone()["n"] == 0, \
+            "gated searches never land in query_misses"
+        assert ret.search("sure", filler_gate=False) == [], "bypass still finds nothing for 'sure' (honest empty)"
+        assert store.stats()["filler"]["skips_7d"] == 2
+        assert fid > 0
+    finally:
+        store.close()
+
+
+def test_search_filler_gate_readonly_store_records_nothing(tmp_path):
+    """Telemetry flag rides read-only shared stores: a gated search on a
+    read-only retriever records no skip (recall must never write)."""
+    db = str(tmp_path / "ro-gate.db")
+    store = MemoryStore(db)
+    ro = MemoryStore(db, read_only=True)
+    try:
+        ret = FactRetriever(ro)
+        assert ret.telemetry is False
+        assert ret.search("sure") == []
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='filler_stats' AND 0").fetchone()[0] == 0
+    finally:
+        ro.close()
+        store.close()

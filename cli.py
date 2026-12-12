@@ -48,7 +48,7 @@ from pathlib import Path
 from .brief import brief
 from .drift import drift
 from .dream import EVENTS, DreamQueue, compose_target, export_bundle, import_bundle, resolve_dream_db_path
-from .retrieval import FactRetriever
+from .retrieval import FactRetriever, is_filler_message
 from .store import MemoryStore, extract_statements, BROAD_TRUST
 
 
@@ -388,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--exclude-origin", help="drop facts written by this origin (legacy NULL-origin rows kept)")
     s.add_argument("--min-trust", type=float, default=0.3)
     s.add_argument("--since", help="only facts created at or after: ISO (YYYY-MM-DD[ HH:MM:SS] UTC) or relative (30m/2h/7d/2w)")
+    s.add_argument("--no-filler-gate", action="store_true",
+                   help="run the search even on pure-filler queries (\"sure\", \"ok thanks\") that the gate would otherwise short-circuit (docs/filler-gate.md)")
     s = sub.add_parser("brief", help="token-budgeted context pack: search ∪ probe, floored, budget-filled")
     s.add_argument("query")
     s.add_argument("--budget", type=int, default=300, help="token budget, char/4 estimate (default 300)")
@@ -561,12 +563,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         total = None
         if a.cmd == "search":
+            gate = not a.no_filler_gate
+            gated = gate and is_filler_message(a.query)
             rows = ret.search(a.query, category=a.category, min_trust=a.min_trust, limit=a.top, since=a.since,
                               categories=a.categories, exclude_category=a.exclude_category,
-                              origin=a.origin, exclude_origin=a.exclude_origin)
-            total = ret.match_count(a.query, category=a.category, min_trust=a.min_trust, since=a.since,
-                                    categories=a.categories, exclude_category=a.exclude_category,
-                                    origin=a.origin, exclude_origin=a.exclude_origin)
+                              origin=a.origin, exclude_origin=a.exclude_origin, filler_gate=gate)
+            total = 0 if gated else ret.match_count(a.query, category=a.category, min_trust=a.min_trust, since=a.since,
+                                                    categories=a.categories, exclude_category=a.exclude_category,
+                                                    origin=a.origin, exclude_origin=a.exclude_origin)
+            if gated:  # supplemental field: omitted when not gated, note when present (see ARCHITECTURE.md)
+                a._filler_gated = True
         elif a.cmd == "probe":
             rows = ret.probe(a.entity, limit=a.top, origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "show":
@@ -705,6 +711,10 @@ def main(argv: list[str] | None = None) -> int:
         out: dict = {"results": [_row(r) for r in rows], "count": len(rows)}
         if total is not None:  # search only: full pool size, so callers can tell a window from the whole
             out["total"] = total
+        if getattr(a, "_filler_gated", False):
+            out["filler_gated"] = True
+            out["note"] = ("query is pure filler (e.g. \"sure\", \"ok\") — the recall gate short-circuited "
+                           "the search; the skip is counted in stats' filler.skips_7d. Pass --no-filler-gate to force it.")
         print(json.dumps(out))
         return 0
     except (KeyError, ValueError, sqlite3.Error) as exc:

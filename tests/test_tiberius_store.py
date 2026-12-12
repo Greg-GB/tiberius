@@ -1046,3 +1046,44 @@ def test_query_miss_prune_30_days_on_write(tmp_path):
         assert rows == {"fresh query"}, "rows older than 30 days pruned by the write-path delete"
     finally:
         store.close()
+
+
+def test_record_filler_skip_upsert_and_prune(tmp_path):
+    """docs/filler-gate.md: one row per UTC day, skips aggregate in place;
+    rows older than 30 days are pruned by the write path."""
+    import datetime as dt
+    store = MemoryStore(str(tmp_path / "filler.db"))
+    try:
+        day = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        store.record_filler_skip()
+        store.record_filler_skip()
+        rows = store._conn.execute("SELECT day, skips FROM filler_stats").fetchall()
+        assert len(rows) == 1 and (rows[0]["day"], rows[0]["skips"]) == (day, 2), \
+            "same UTC day upserts one row"
+        # prune: a row older than 30 days (inserted directly — the write-path delete
+        # compares against the real date('now'), not the module clock) is removed
+        # by the next skip write.
+        old_day = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=31)).strftime("%Y-%m-%d")
+        store._conn.execute("INSERT INTO filler_stats (day, skips) VALUES (?, 5)", (old_day,))
+        store._conn.commit()
+        store.record_filler_skip()
+        days = [r["day"] for r in store._conn.execute("SELECT day FROM filler_stats ORDER BY day")]
+        assert days == [day], "rows older than 30 days pruned by the write-path delete"
+    finally:
+        store.close()
+
+
+def test_stats_filler_section_shape(tmp_path, monkeypatch):
+    """docs/filler-gate.md: stats['filler'] is stable-shaped — 0-shaped with no
+    gated traffic, trailing-7-day sum after some."""
+    import datetime as dt
+    store = MemoryStore(str(tmp_path / "filler2.db"))
+    try:
+        assert store.stats()["filler"] == {"skips_7d": 0}
+        now = dt.datetime.now(dt.timezone.utc)
+        monkeypatch.setattr("hermes_plugin_tiberius.store.datetime", _FakeClock(now))
+        store.record_filler_skip()
+        store.record_filler_skip()
+        assert store.stats()["filler"] == {"skips_7d": 2}
+    finally:
+        store.close()
