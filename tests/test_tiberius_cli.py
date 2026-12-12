@@ -608,3 +608,43 @@ def test_cli_reextract_dry_run_then_apply(tmp_path, capsys):
 
     entities = {e["name"] for e in _run(capsys, "--db", db, "entities")}
     assert "(the project" not in entities and "AcmeWidget" in entities
+
+
+def test_cli_rows_carry_age_and_stale(tmp_path, capsys):
+    """docs/staleness.md: recall rows carry age_days always; stale=true only when
+    the store-local pi.json sets stale_after_days and the fact is past it.
+    Annotation only — row order is untouched."""
+    import datetime as dt, json, os, sqlite3
+    db_dir = tmp_path / "staledb"
+    db_dir.mkdir()
+    db = str(db_dir / "m.db")
+    out = _run(capsys, "--db", db, "add", "The AcmeWidget ships to the docks on Tuesdays.")
+    fid = out["fact_id"]
+
+    # backdate the fact 40 days (updated_at AND created_at — age keys on updated_at)
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE facts SET created_at = ?, updated_at = ? WHERE fact_id = ?", (old, old, fid))
+    conn.commit()
+    conn.close()
+
+    # no threshold configured -> age shown, no stale flag
+    out = _run(capsys, "--db", db, "search", "acme widget")
+    row = out["results"][0]
+    assert row["age_days"] == 40 and "stale" not in row
+
+    # threshold configured -> stale flag appears
+    (db_dir / "pi.json").write_text(json.dumps({"stale_after_days": 30}))
+    out = _run(capsys, "--db", db, "search", "acme widget")
+    row = out["results"][0]
+    assert row["age_days"] == 40 and row["stale"] is True
+
+    # brief rows carry the same annotation
+    out = _run(capsys, "--db", db, "brief", "acme widget")
+    brow = out["facts"][0]
+    assert brow["age_days"] == 40 and brow["stale"] is True
+
+    # fresh facts are never flagged, whatever the threshold
+    _run(capsys, "--db", db, "add", "The GadgetWorks plant runs two shifts.")
+    out = _run(capsys, "--db", db, "search", "gadgetworks")
+    assert out["results"][0]["age_days"] == 0 and "stale" not in out["results"][0]

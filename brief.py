@@ -16,7 +16,7 @@ import re
 import sqlite3
 
 from .retrieval import FactRetriever
-from .store import MemoryStore, _parse_since
+from .store import MemoryStore, _parse_since, fact_age_days
 
 
 def _named_entities(text: str, conn: sqlite3.Connection) -> list[str]:
@@ -66,7 +66,7 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
           since: str | None = None,
           categories: list[str] | None = None, exclude_category: str | None = None,
           origin: str | None = None, exclude_origin: str | None = None,
-          skills: int = 2) -> dict:
+          skills: int = 2, stale_after_days: int = 0) -> dict:
     """Token-budgeted context pack for a query: search ∪ probe → dedupe →
     floor → tiered rank → budget fill → optional skill lane.
     Tier 1 is the query-scored pool facts (the floor applies); tier 2 is entity-only
@@ -133,9 +133,18 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
     skill_toks = sum(-(-len(s["content"]) // 4) for s in skill_rows)
 
     def shape(f: dict) -> dict:
-        return {"fact_id": f["fact_id"], "content": f["content"],
-                "category": f.get("category"), "trust_score": f.get("trust_score"),
-                "score": round(f.get("score", 0.0), 3)}
+        row = {"fact_id": f["fact_id"], "content": f["content"],
+               "category": f.get("category"), "trust_score": f.get("trust_score"),
+               "score": round(f.get("score", 0.0), 3)}
+        # Staleness annotation (docs/staleness.md): same fields as the CLI rows —
+        # age_days always, stale only past the configured threshold. Annotation
+        # only; brief never re-ranks on age.
+        age = fact_age_days(f.get("updated_at"), f.get("created_at"))
+        if age is not None:
+            row["age_days"] = age
+            if stale_after_days > 0 and age >= stale_after_days:
+                row["stale"] = True
+        return row
 
     return {
         "query": query,

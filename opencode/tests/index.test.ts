@@ -28,6 +28,7 @@ import tiberiusPlugin, {
   messageText,
   renderBrief,
   renderDrift,
+  ageMarker,
   renderSkillBlock,
   runEngine,
   skillDescription,
@@ -1046,4 +1047,12 @@ test("skill-sync failure is swallowed: dispatch continues and the floor still la
       delete process.env.TIBERUS_FAKE_FAIL;
     }
   });
+});
+
+test("ageMarker annotates stale rows only", () => {
+  assert.equal(ageMarker({ stale: true, age_days: 42 }), " ⚠stale 42d");
+  assert.equal(ageMarker({ age_days: 42 }), "");            // age shown, not stale
+  assert.equal(ageMarker({ stale: true }), "");             // no age -> no marker
+  assert.equal(ageMarker({ fact_id: 1, content: "x" }), ""); // fresh/legacy row
+  assert.equal(ageMarker(null), "");
 });

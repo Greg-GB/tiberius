@@ -49,7 +49,7 @@ from .brief import brief
 from .drift import drift
 from .dream import EVENTS, DreamQueue, compose_target, export_bundle, import_bundle, resolve_dream_db_path
 from .retrieval import FactRetriever, is_filler_message
-from .store import MemoryStore, extract_statements, BROAD_TRUST
+from .store import MemoryStore, extract_statements, BROAD_TRUST, fact_age_days
 
 
 def _db_path(args: argparse.Namespace) -> str:
@@ -197,9 +197,17 @@ def _dream_share(args: argparse.Namespace) -> int:
         store.close()
 
 
-def _row(r) -> dict:
+def _row(r, stale_after_days: int = 0) -> dict:
     d = dict(r) if not isinstance(r, dict) else dict(r)
     d.pop("hrr_vector", None)
+    # Staleness annotation (docs/staleness.md): age is always shown; the stale flag
+    # appears only when the store configures a threshold. Annotation only — rows are
+    # never re-ranked, so evergreen facts keep their position and the caller decides.
+    age = fact_age_days(d.get("updated_at"), d.get("created_at"))
+    if age is not None:
+        d["age_days"] = age
+        if stale_after_days > 0 and age >= stale_after_days:
+            d["stale"] = True
     return d
 
 
@@ -544,6 +552,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd in ("search", "brief", "reason", "contradict", "list"):
         a.top = max(1, a.top)  # SQLite LIMIT -1 means unlimited — a negative --top must not dump the store
     store = MemoryStore(db_path=_db_path(a))
+    # Staleness threshold (docs/staleness.md): store-local pi.json key
+    # 'stale_after_days' (int; 0 or absent = flag off — age_days is still shown).
+    # Annotation only: rows are never re-ranked.
+    try:
+        _stale_after = max(0, int(_store_config(_db_path(a)).get("stale_after_days", 0) or 0))
+    except (TypeError, ValueError):
+        _stale_after = 0
     try:
         if a.cmd == "skill-sync":
             # Store-only operation (no retrieval) — runs before the FactRetriever is built.
@@ -557,7 +572,8 @@ def main(argv: list[str] | None = None) -> int:
                                    top=a.top, category=a.category, min_trust=a.min_trust,
                                    since=a.since, categories=a.categories,
                                    exclude_category=a.exclude_category, origin=a.origin,
-                                   exclude_origin=a.exclude_origin, skills=a.skills)))
+                                   exclude_origin=a.exclude_origin, skills=a.skills,
+                                   stale_after_days=_stale_after)))
             return 0
         if a.cmd == "drift":
             a.budget, a.top, a.support = max(1, a.budget), max(1, a.top), max(0.0, a.support)
@@ -640,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if a.cp_op == "show":
                 rows = store.list_by_tag(tag)
-                print(json.dumps({"session": a.session, "results": [_row(r) for r in rows],
+                print(json.dumps({"session": a.session, "results": [_row(r, _stale_after) for r in rows],
                                   "count": len(rows)}))
                 return 0
             print(json.dumps({"session": a.session, "cleared": store.delete_by_tag(tag)}))
@@ -714,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                         pass  # UNIQUE content collision or similar — extraction is best-effort
             print(json.dumps({"added": added}))
             return 0
-        out: dict = {"results": [_row(r) for r in rows], "count": len(rows)}
+        out: dict = {"results": [_row(r, _stale_after) for r in rows], "count": len(rows)}
         if total is not None:  # search only: full pool size, so callers can tell a window from the whole
             out["total"] = total
         if getattr(a, "_filler_gated", False):
