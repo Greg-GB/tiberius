@@ -561,3 +561,24 @@ def test_cli_hygiene_report_and_apply(tmp_path, capsys):
     assert "OnlyQuarry" not in json.dumps(_run(capsys, "--db", db, "entities"))
     # the report itself wrote nothing
     assert _run(capsys, "--db", db, "list")["count"] == 2
+
+
+def test_cli_search_filler_gate(tmp_path, capsys):
+    """docs/filler-gate.md: a pure-filler search short-circuits with the
+    filler_gated marker + note; --no-filler-gate bypasses; the skip surfaces
+    in stats' filler.skips_7d."""
+    db = str(tmp_path / "fg.db")
+    _run(capsys, "--db", db, "add", "The widget factory ships to the docks on Tuesdays.")
+    out = _run(capsys, "--db", db, "search", "sure")
+    assert out["results"] == [] and out["count"] == 0 and out["total"] == 0
+    assert out["filler_gated"] is True and "note" in out
+
+    out = _run(capsys, "--db", db, "search", "widget factory")
+    assert out["count"] == 1 and "filler_gated" not in out, "real queries pass through unmarked"
+
+    stats = _run(capsys, "--db", db, "stats")
+    assert stats["filler"]["skips_7d"] == 1, "the gated skip is counted"
+
+    # bypass: gate off -> the search runs (honest empty for 'sure'), no marker
+    out = _run(capsys, "--db", db, "search", "sure", "--no-filler-gate")
+    assert "filler_gated" not in out

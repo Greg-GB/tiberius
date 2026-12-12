@@ -91,6 +91,11 @@ CREATE TABLE IF NOT EXISTS query_misses (
     ts    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (day, query)
 );
+
+CREATE TABLE IF NOT EXISTS filler_stats (
+    day   TEXT PRIMARY KEY,
+    skips INTEGER NOT NULL DEFAULT 0
+);
 """
 
 _HELPFUL_DELTA, _UNHELPFUL_DELTA = 0.05, -0.10
@@ -668,6 +673,20 @@ class MemoryStore:
                         (day, q))
                     self._write("DELETE FROM query_misses WHERE day < date('now', '-30 days')")
 
+    def record_filler_skip(self) -> None:
+        """Count one filler-gated search (docs/filler-gate.md): the query never
+        reached _search, so pool_stats/query_misses never saw it — this is its
+        only trace. One row per UTC day, 30-day retention pruned in the same
+        write (same bounded-by-construction discipline as pool_stats). Telemetry
+        only — callers wrap this so a failure never fails the search."""
+        with self._lock:
+            day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            self._write(
+                "INSERT INTO filler_stats (day, skips) VALUES (?, 1) "
+                "ON CONFLICT(day) DO UPDATE SET skips = skips + 1",
+                (day,))
+            self._write("DELETE FROM filler_stats WHERE day < date('now', '-30 days')")
+
     def stats(self) -> dict:
         """Orientation aggregates: total facts, entity count, category mix,
         trust buckets (0.3/0.5/0.7 cuts), and the stale hygiene count
@@ -675,7 +694,9 @@ class MemoryStore:
         pools: trailing-7-day retrieval telemetry — zero-pool rate, weighted
         avg pool, max pool (docs/pool-counters.md).
         misses: top-10 zero-pool queries over the trailing 7 days
-        (docs/query-misses.md); empty list when the table is empty."""
+        (docs/query-misses.md); empty list when the table is empty.
+        filler: trailing-7-day filler-gate skip count (docs/filler-gate.md) —
+        always present (0-shaped when no gated search has run)."""
         with self._lock:
             total = self._one("SELECT COUNT(*) AS n FROM facts")["n"]
             entities = self._one("SELECT COUNT(*) AS n FROM entities")["n"]
@@ -724,10 +745,13 @@ class MemoryStore:
                 "SELECT COUNT(*) AS n FROM facts WHERE origin LIKE '%-broad' AND trust_score < 0.3")["n"]
             broad = {"total": broad_total, "sub_floor": broad_sub,
                      "promoted": broad_total - broad_sub, "cap": BROAD_PROMOTION_CAP}
+            filler_skips_7d = self._one(
+                "SELECT COALESCE(SUM(skips), 0) AS n FROM filler_stats "
+                "WHERE day >= date('now', '-6 days')")["n"]
             return {"total": total, "entities": entities, "by_category": by_category,
                     "by_origin": by_origin,
                     "trust_buckets": trust_buckets, "stale_count": stale, "pools": pools,
-                    "misses": misses, "broad": broad}
+                    "misses": misses, "broad": broad, "filler": {"skips_7d": filler_skips_7d}}
 
     def get_fact(self, fact_id: int) -> dict | None:
         """Read one fact by id: the full row plus its linked entities (name + aliases).

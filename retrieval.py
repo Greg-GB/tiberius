@@ -34,6 +34,47 @@ _FTS_STOPWORDS = frozenset("""
 logger = logging.getLogger(__name__)
 
 
+# Filler gate (docs/filler-gate.md): the per-turn recall paths (context injection,
+# prefetch) run on EVERY user message, and one-word acknowledgements ("sure", "yes",
+# "ok") cannot produce meaningful results — they only inflate the zero-pool rate
+# and leak noise toward extraction. The gate is narrow by construction: a message
+# is filler ONLY when every token is in this closed set (or the whole normalized
+# string is a known phrase). Ambiguous short words ("revert", "block", "no",
+# "deploy") are deliberately absent, so anything carrying possible signal passes
+# through to the real search.
+_FILLER_WORDS = frozenset("""
+    ok okay oke k kk mhm mm hmm sure yes yeah yep yea
+    thanks ty thx nice great good cool perfect awesome sweet
+    hi hello hey yo sup lol lmao roger done
+""".split())
+
+_FILLER_PHRASES = frozenset((
+    "thank you", "thanks a lot", "thanks mate", "sounds good", "got it", "gotcha",
+    "good job", "nice work", "ok thanks", "ok thank you", "okay thanks", "yes please",
+    "all good", "no worries", "cool cool",
+))
+
+
+def is_filler_message(text: str | None, extra_words: frozenset[str] = frozenset()) -> bool:
+    """True when a user message carries no recall signal: empty, punctuation/emoji-only,
+    or composed ENTIRELY of filler acknowledgement tokens ("sure", "ok thanks", "yes").
+    Word-boundary exact matching only — a filler word inside a longer message
+    ("yes, but use card1") is never filler. `extra_words` extends the closed set for
+    callers with a local vocabulary; the default set stays deliberately narrow."""
+    if text is None:
+        return True
+    norm = " ".join(text.lower().split())
+    if not norm:
+        return True
+    if norm in _FILLER_PHRASES:
+        return True
+    tokens = re.findall(r"[a-z0-9']+", norm)
+    if not tokens:  # no word characters at all — punctuation/emoji-only
+        return True
+    words = _FILLER_WORDS | extra_words
+    return all(tok.strip("'") in words for tok in tokens)
+
+
 def _shift(sim: float) -> float:
     """Cosine similarity [-1, 1] -> [0, 1]."""
     return (sim + 1.0) / 2.0
@@ -76,7 +117,8 @@ class FactRetriever:
     def search(self, query: str, category: str | None = None, min_trust: float = 0.3, limit: int = 10,
                since: str | None = None, categories: list[str] | None = None,
                exclude_category: str | None = None, origin: str | None = None,
-               exclude_origin: str | None = None, _fallback: bool = False) -> list[dict]:
+               exclude_origin: str | None = None, filler_gate: bool = True,
+               _fallback: bool = False) -> list[dict]:
         """Public keyword search: _search plus retrieval recording. probe/related/reason fallbacks
         call _search directly so each recall counts its returned facts exactly once.
         since (the store._parse_since forms) window the candidate pool on created_at, so limit
@@ -85,13 +127,30 @@ class FactRetriever:
         precedence over the singular category (docs/search-categories.md).
         origin includes only one writer's rows; exclude_origin drops one writer but keeps
         legacy NULL-origin rows (docs/provenance.md).
+        filler_gate (default on) short-circuits pure-filler queries ("sure", "ok thanks")
+        to an empty result and counts the skip in filler_stats — the search never runs,
+        so the query never lands in pool telemetry or query_misses (docs/filler-gate.md).
         _fallback marks a degraded keyword-only call (the probe/related/reason FTS fallback);
         search also counts as fallback when the HRR term is disabled (no numpy). Both feed
         the daily fallback_searches counter (docs/fallback-counter.md)."""
+        if filler_gate and is_filler_message(query):
+            self._record_filler_skip()
+            return []
         self._last_fallback = _fallback or (self.hrr_weight == 0)
         return self._recorded(self._search(query, category, min_trust, limit, since=since,
                                            categories=categories, exclude_category=exclude_category,
                                            origin=origin, exclude_origin=exclude_origin))
+
+    def _record_filler_skip(self) -> None:
+        """Count one filler-gated search in filler_stats. Rides the telemetry flag
+        (read-only shared stores never write) and swallows failures — telemetry
+        never fails recall (same ceiling as record_pool)."""
+        if not self.telemetry:
+            return
+        try:
+            self.store.record_filler_skip()
+        except Exception:
+            pass
 
     def match_count(self, query: str, category: str | None = None, min_trust: float = 0.3,
                     since: str | None = None, categories: list[str] | None = None,
