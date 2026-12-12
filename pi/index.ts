@@ -75,7 +75,7 @@
  * never hold the user's prompt.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -476,6 +476,84 @@ export function skillDirOf(f: { tags?: string }): string | undefined {
 export function skillDescription(content: string): string {
   const i = content.indexOf(":");
   return (i > 0 ? content.slice(i + 1) : content).trim();
+}
+
+// --- disk-side skill discovery (catalog/disk divergence guard) ----------------
+// skill-sync indexes skillDirs into the store at session start, so a skill
+// added MID-SESSION is on disk but invisible to the catalog until the next
+// sync — search/load would report "not found" for it. The helpers below let
+// the skill tools fall back to a direct disk scan, so such a skill stays
+// discoverable (and loadable) instead of silently absent.
+
+const SKILL_EXCLUDED_DIRS = new Set([
+  ".venv", "venv", "node_modules", "site-packages", "__pycache__",
+  ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+]);
+
+// Minimal single-line frontmatter read (name/description) — mirrors what
+// skill-sync extracts on the store side. Folded multi-line values are not
+// supported; a skill's first description line is enough for discovery.
+export function parseSkillFrontmatter(text: string): { name?: string; description?: string } {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!m) return {};
+  const pick = (key: string): string | undefined => {
+    const km = new RegExp(`^${key}:\\s*(.+?)\\s*$`, "m").exec(m[1]);
+    if (!km) return undefined;
+    let v = km[1];
+    if (v.length > 1 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+      v = v.slice(1, -1);
+    }
+    return v;
+  };
+  return { name: pick("name"), description: pick("description") };
+}
+
+// Collect skill dirs (<dir>/SKILL.md) under *dirs*, skipping hidden/excluded
+// dirs — mirrors the store-side skill-sync walk, so flat (<dir>/<skill>/SKILL.md)
+// and category-nested (<dir>/<cat>/<skill>/SKILL.md) layouts both work. A dir
+// holding a SKILL.md is a skill; we do not descend into it.
+function collectSkillDirs(base: string, out: string[], depth: number): void {
+  if (depth > 4) return;
+  let entries;
+  try {
+    entries = readdirSync(base, { withFileTypes: true });
+  } catch {
+    return; // unreadable root — skip
+  }
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    if (e.name.startsWith(".") || SKILL_EXCLUDED_DIRS.has(e.name)) continue;
+    const sub = join(base, e.name);
+    if (existsSync(join(sub, "SKILL.md"))) out.push(sub);
+    else collectSkillDirs(sub, out, depth + 1);
+  }
+}
+
+export interface DiskSkill { id: string; description: string; dir: string; }
+
+export function scanDiskSkills(dirs: string[]): DiskSkill[] {
+  const found: string[] = [];
+  for (const d of dirs) collectSkillDirs(d, found, 0);
+  const out: DiskSkill[] = [];
+  for (const dir of found) {
+    try {
+      const fm = parseSkillFrontmatter(readFileSync(join(dir, "SKILL.md"), "utf8"));
+      out.push({ id: fm.name ?? basename(dir), description: fm.description ?? "", dir });
+    } catch {
+      /* unreadable skill — skip rather than fail the whole scan */
+    }
+  }
+  return out;
+}
+
+// Loose keyword match for the disk fallback: any query token (>2 chars) present
+// in the skill id or description. Coarser than the store's ranked search on
+// purpose — it only has to surface candidates, not rank them.
+export function diskSkillMatchesQuery(query: string, skill: { id: string; description: string }): boolean {
+  const tokens = query.toLowerCase().split(/\s+/).filter((t) => t.length > 2);
+  if (tokens.length === 0) return true;
+  const hay = `${skill.id} ${skill.description}`.toLowerCase();
+  return tokens.some((t) => hay.includes(t));
 }
 
 export function truncateText(s: string, limit: number): string {
@@ -1109,15 +1187,31 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       }),
       async execute(_toolCallId, params, signal) {
         if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
-        const r = await callEngine(engine, baseArgs, ["search", String(params.query), "--category", "skill", "--top", String(params.top ?? 5)], undefined, env);
+        const query = String(params.query);
+        const top = params.top ?? 5;
+        const r = await callEngine(engine, baseArgs, ["search", query, "--category", "skill", "--top", String(top)], undefined, env);
         if (r?.error) return { content: [{ type: "text", text: JSON.stringify(r) }], details: undefined, isError: true };
-        return {
-          content: [{
-            type: "text",
-            text: JSON.stringify((r?.results ?? []).map((f) => ({ id: skillIdOf(f), fact_id: f.fact_id, description: skillDescription(f.content) }))),
-          }],
-          details: undefined,
-        };
+        type SkillHit = { id: string; fact_id: number | null; description: string; indexed?: boolean; note?: string };
+        const results: SkillHit[] = (r?.results ?? []).map((f) => ({ id: skillIdOf(f), fact_id: f.fact_id, description: skillDescription(f.content) }));
+        // Catalog/disk divergence guard: surface skills that are on disk but
+        // not (yet) in the catalog index, so a mid-session add is discoverable
+        // instead of silently absent. Best-effort — never breaks the search.
+        try {
+          const all = await callEngine(engine, baseArgs, ["list", "--category", "skill", "--top", "1000"], undefined, env);
+          const indexedIds = new Set(((all?.results ?? []) as { content: string; tags?: string }[]).map((f) => skillIdOf(f)));
+          for (const s of scanDiskSkills(skillDirs)) {
+            if (results.length >= top) break;
+            if (indexedIds.has(s.id)) continue;
+            if (!diskSkillMatchesQuery(query, s)) continue;
+            results.push({
+              id: s.id, fact_id: null, description: s.description, indexed: false,
+              note: "on disk but not in the catalog index yet — run `tiberius skill-sync` to index it (memory_skill_load can read it from disk regardless)",
+            });
+          }
+        } catch {
+          /* disk fallback is best-effort */
+        }
+        return { content: [{ type: "text", text: JSON.stringify(results) }], details: undefined };
       },
     });
     pi.registerTool({
@@ -1137,7 +1231,25 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         const r = await callEngine(engine, baseArgs, ["list", "--category", "skill", "--top", "1000"], undefined, env);
         if (r?.error) return { content: [{ type: "text", text: JSON.stringify(r) }], details: undefined, isError: true };
         const f = (r?.results ?? []).find((x) => skillIdOf(x) === name);
-        if (!f) return { content: [{ type: "text", text: JSON.stringify({ error: `skill ${name} not found in the catalog` }) }], details: undefined, isError: true };
+        if (!f) {
+          // Not in the catalog index — fall back to disk so a mid-session-added
+          // skill is still loadable, and say so (the catalog lags the disk until
+          // the next skill-sync).
+          const onDisk = scanDiskSkills(skillDirs).find((s) => s.id === name);
+          if (!onDisk) {
+            return { content: [{ type: "text", text: JSON.stringify({ error: `skill ${name} not found in the catalog or on disk` }) }], details: undefined, isError: true };
+          }
+          try {
+            const body = readFileSync(join(onDisk.dir, "SKILL.md"), "utf8");
+            const capped = body.length > SKILL_BODY_MAX ? body.slice(0, SKILL_BODY_MAX) + "\n[truncated]" : body;
+            return {
+              content: [{ type: "text", text: `[note: ${name} is on disk but not in the catalog index — loaded directly from disk; run \`tiberius skill-sync\` to index it]\n\n${capped}` }],
+              details: undefined,
+            };
+          } catch (e) {
+            return { content: [{ type: "text", text: JSON.stringify({ error: `cannot read ${onDisk.dir}/SKILL.md: ${e instanceof Error ? e.message : String(e)}` }) }], details: undefined, isError: true };
+          }
+        }
         const dir = skillDirOf(f);
         if (!dir) return { content: [{ type: "text", text: JSON.stringify({ error: `skill ${name} has no skill-dir tag (was it added by skill-sync?)` }) }], details: undefined, isError: true };
         try {

@@ -24,16 +24,19 @@ import tiberiusPi, {
   callEngine,
   correctionCue,
   createTiberiusPi,
+  diskSkillMatchesQuery,
   failedToolEntries,
   freshInjectionFacts,
   freshUserEntries,
   loadPiOptions,
   messageText,
+  parseSkillFrontmatter,
   renderBrief,
   renderDrift,
   renderMemorySection,
   renderSkillBlock,
   runEngine,
+  scanDiskSkills,
   skillDescription,
   skillDirOf,
   skillIdOf,
@@ -372,6 +375,43 @@ test("skillSyncArgs builds --dir pairs", () => {
   assert.deepEqual(skillSyncArgs(["/a", "/b"]), ["skill-sync", "--dir", "/a", "--dir", "/b"]);
 });
 
+test("parseSkillFrontmatter: single-line name/description, quoted or bare", () => {
+  assert.deepEqual(
+    parseSkillFrontmatter("---\nname: alpha\ndescription: does things\n---\nbody"),
+    { name: "alpha", description: "does things" },
+  );
+  assert.deepEqual(
+    parseSkillFrontmatter('---\nname: beta\ndescription: "quoted desc"\n---\n'),
+    { name: "beta", description: "quoted desc" },
+  );
+  assert.deepEqual(parseSkillFrontmatter("no frontmatter here"), {});
+  assert.deepEqual(parseSkillFrontmatter("---\nname: only\n---\n"), { name: "only", description: undefined });
+});
+
+test("scanDiskSkills: flat + nested layouts, skips hidden and excluded dirs", () => {
+  const root = mkdtempSync(join(tmpdir(), "tiberius-scan-"));
+  mkdirSync(join(root, "flat-skill"), { recursive: true });
+  writeFileSync(join(root, "flat-skill", "SKILL.md"), "---\nname: flat-skill\ndescription: flat layout\n---\nbody");
+  mkdirSync(join(root, "cats", "nested-skill"), { recursive: true });
+  writeFileSync(join(root, "cats", "nested-skill", "SKILL.md"), "---\nname: nested-skill\ndescription: nested layout\n---\nbody");
+  // No frontmatter name -> falls back to the directory name.
+  mkdirSync(join(root, "dirname-only"), { recursive: true });
+  writeFileSync(join(root, "dirname-only", "SKILL.md"), "just a body, no frontmatter");
+  // Excluded + hidden dirs must not be scanned.
+  mkdirSync(join(root, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(root, "node_modules", "dep", "SKILL.md"), "---\nname: dep\n---\n");
+  mkdirSync(join(root, ".hidden", "h"), { recursive: true });
+  writeFileSync(join(root, ".hidden", "h", "SKILL.md"), "---\nname: h\n---\n");
+  const found = scanDiskSkills([root]).map((s) => s.id).sort();
+  assert.deepEqual(found, ["dirname-only", "flat-skill", "nested-skill"]);
+});
+
+test("diskSkillMatchesQuery: token match on id or description", () => {
+  assert.ok(diskSkillMatchesQuery("deployment engine", { id: "xe-serve-engine-deployment", description: "" }));
+  assert.ok(diskSkillMatchesQuery("benchmark", { id: "x", description: "run the benchmark harness" }));
+  assert.ok(!diskSkillMatchesQuery("quantum", { id: "x", description: "run the benchmark harness" }));
+});
+
 // --- loadPiOptions -----------------------------------------------------------
 
 test("loadPiOptions: file options, env overrides, $HERMES_HOME expansion", () => {
@@ -634,6 +674,42 @@ test("memory_skill_search: catalog search returns ids + descriptions", async () 
     const rows = JSON.parse(r.content[0].text);
     assert.equal(rows[0].id, "gamma");
     assert.equal(rows[0].description, "formatting reports as markdown");
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_skill_search: surfaces an on-disk skill missing from the catalog (disk fallback)", async () => {
+  // newskill exists on disk but the fake engine's catalog does not know it —
+  // the mid-session-add case skill-sync has not caught up with yet.
+  const fresh = mkdtempSync(join(tmpdir(), "tiberius-fresh-"));
+  mkdirSync(join(fresh, "newskill"), { recursive: true });
+  writeFileSync(join(fresh, "newskill", "SKILL.md"), "---\nname: newskill\ndescription: a freshly added skill\n---\nNEWSKILL BODY");
+  const { pi, cleanup } = wire({ skillDirs: [fresh] });
+  try {
+    const tool = pi.tools.find((t: any) => t.name === "memory_skill_search");
+    const r = await tool.execute("call1", { query: "freshly added" }, undefined, undefined, makeCtx());
+    const rows = JSON.parse(r.content[0].text);
+    const hit = rows.find((x: any) => x.id === "newskill");
+    assert.ok(hit, "the disk fallback should surface newskill");
+    assert.equal(hit.indexed, false);
+    assert.match(hit.note, /skill-sync/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_skill_load: falls back to disk for an unindexed skill", async () => {
+  const fresh = mkdtempSync(join(tmpdir(), "tiberius-fresh-"));
+  mkdirSync(join(fresh, "newskill2"), { recursive: true });
+  writeFileSync(join(fresh, "newskill2", "SKILL.md"), "---\nname: newskill2\ndescription: another fresh skill\n---\nFRESH BODY");
+  const { pi, cleanup } = wire({ skillDirs: [fresh] });
+  try {
+    const tool = pi.tools.find((t: any) => t.name === "memory_skill_load");
+    const r = await tool.execute("call1", { name: "newskill2" }, undefined, undefined, makeCtx());
+    assert.match(r.content[0].text, /FRESH BODY/);
+    assert.match(r.content[0].text, /not in the catalog index/);
+    assert.equal(r.isError, undefined);
   } finally {
     cleanup();
   }
