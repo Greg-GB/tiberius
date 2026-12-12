@@ -485,6 +485,13 @@ export function truncateText(s: string, limit: number): string {
   return (sp > 0 ? cut.slice(0, sp) : cut).trimEnd() + "…";
 }
 
+/** Staleness marker (docs/staleness.md): rows carry age_days always and stale=true
+ *  only past the store's configured threshold. Annotation only — never re-orders. */
+export function ageMarker(f: unknown): string {
+  const o = f as { stale?: boolean; age_days?: number } | null | undefined;
+  return o && o.stale && typeof o.age_days === "number" ? ` ⚠stale ${o.age_days}d` : "";
+}
+
 export function renderSkillBlock(rows: { content: string; tags?: string }[], header: string): string {
   return `${header}\n${rows
     .map((f) => `- ${skillIdOf(f)} — ${truncateText(skillDescription(f.content), SKILL_DESC_LIMIT)}`)
@@ -503,7 +510,7 @@ export function renderBrief(r: EngineResult, query: string): string {
   if (total > poolShown) header += ` — ${poolShown} of ${total} match, search has the rest`;
   if (entityOnly > 0) header += `; +${entityOnly} entity-linked`;
   header += ")";
-  const lines = [header, ...facts.map((f) => `- [${f.fact_id}] ${f.content}`)];
+  const lines = [header, ...facts.map((f) => `- [${f.fact_id}] ${f.content}${ageMarker(f)}`)];
   if (skills.length) {
     lines.push("skills:", ...skills.map((f) => `- ${skillIdOf(f)} — ${truncateText(skillDescription(f.content), SKILL_DESC_LIMIT)}`));
   }
@@ -1228,7 +1235,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         const room = Math.max(0, injectSessionCap - st.factLines.length);
         for (const f of freshInjectionFacts((r?.results ?? []) as { fact_id: number; content: string }[], st.seenFacts, Math.min(injectTop, room))) {
           st.seenFacts.add(f.fact_id);
-          st.factLines.push(`- [${f.fact_id}] ${f.content}`);
+          st.factLines.push(`- [${f.fact_id}] ${f.content}${ageMarker(f)}`);
         }
       } catch (e) {
         dbg("inject search failed", e);
@@ -1262,7 +1269,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       const fresh = freshInjectionFacts((r?.results ?? []) as { fact_id: number; content: string }[], st.seenFacts, Math.min(3, room));
       for (const f of fresh) {
         st.seenFacts.add(f.fact_id);
-        st.factLines.push(`- [${f.fact_id}] ${f.content}`);
+        st.factLines.push(`- [${f.fact_id}] ${f.content}${ageMarker(f)}`);
       }
     } catch (e) {
       dbg("per-run inject search failed", e);

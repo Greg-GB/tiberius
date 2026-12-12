@@ -157,6 +157,23 @@ def _clamp_trust(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+def fact_age_days(updated_at: str | None, created_at: str | None = None) -> int | None:
+    """Whole days between a row's newest timestamp (updated_at, falling back to
+    created_at) and now, in UTC — the staleness annotation source (docs/staleness.md).
+    Timestamps are SQLite CURRENT_TIMESTAMP strings ('YYYY-MM-DD HH:MM:SS', UTC).
+    Returns None when neither timestamp parses (legacy rows) — callers omit the
+    fields rather than guessing."""
+    from datetime import datetime, timezone
+    raw = updated_at or created_at
+    if not raw:
+        return None
+    try:
+        ts = datetime.strptime(str(raw).strip()[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return max(0, (datetime.now(timezone.utc) - ts).days)
+
+
 # Broad auto-extraction (docs/auto-extract.md): the narrow set above stays
 # at the store default; broad declaratives are written below the recall
 # floor and promoted by feedback, capped so they never outrank stated facts.

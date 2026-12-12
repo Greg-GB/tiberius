@@ -32,6 +32,7 @@ import tiberiusPi, {
   renderBrief,
   renderDrift,
   renderMemorySection,
+  ageMarker,
   renderSkillBlock,
   runEngine,
   skillDescription,
@@ -950,4 +951,12 @@ test("session_shutdown kills in-flight engine children", async () => {
   } finally {
     cleanup();
   }
+});
+
+test("ageMarker annotates stale rows only", () => {
+  assert.equal(ageMarker({ stale: true, age_days: 42 }), " ⚠stale 42d");
+  assert.equal(ageMarker({ age_days: 42 }), "");            // age shown, not stale
+  assert.equal(ageMarker({ stale: true }), "");             // no age -> no marker
+  assert.equal(ageMarker({ fact_id: 1, content: "x" }), ""); // fresh/legacy row
+  assert.equal(ageMarker(null), "");
 });

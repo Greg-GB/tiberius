@@ -1185,3 +1185,28 @@ def test_reextract_skips_superseded_facts(tmp_path):
             "a targeted reextract of a superseded fact scans nothing"
     finally:
         store.close()
+
+
+def test_fact_age_days_parses_and_degrades():
+    """docs/staleness.md: age is whole days from the newest timestamp; unparseable
+    or absent timestamps return None (callers omit the fields, never guess)."""
+    import datetime as dt
+    from hermes_plugin_tiberius.store import fact_age_days
+    now = dt.datetime.now(dt.timezone.utc)
+    assert fact_age_days((now - dt.timedelta(days=3, hours=5)).strftime("%Y-%m-%d %H:%M:%S")) == 3
+    assert fact_age_days(now.strftime("%Y-%m-%d %H:%M:%S")) == 0
+    assert fact_age_days(None, None) is None
+    assert fact_age_days("not a timestamp") is None
+    assert fact_age_days(None, (now - dt.timedelta(days=10)).strftime("%Y-%m-%d %H:%M:%S")) == 10
+
+
+def test_reextract_still_works_after_staleness_changes(tmp_path):
+    """Regression pin: the staleness annotation (store.fact_age_days) did not
+    disturb the reextract path."""
+    store = MemoryStore(str(tmp_path / "rx-pin.db"))
+    try:
+        fid = store.add_fact("The AcmeWidget ships to the docks on Tuesdays.")
+        out = store.reextract_entities(fact_id=fid)
+        assert out["mode"] == "apply" and out["facts_reextracted"] == 1
+    finally:
+        store.close()
