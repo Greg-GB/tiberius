@@ -56,6 +56,35 @@ def _db_path(args: argparse.Namespace) -> str:
     return args.db or os.environ.get("TIBERIUS_DB") or str(Path.home() / ".tiberius" / "memory.db")
 
 
+def _store_config(db_path: str) -> dict:
+    """Read the JSON config file (``pi.json``) kept next to the SQLite store.
+
+    The pi integration names its config ``pi.json``; reading the copy that sits
+    beside the store lets retrieval tuning apply to every recall with no agent
+    restart, since the engine is spawned fresh per call. Returns ``{}`` when the
+    file is absent or malformed, so a bad config can never break a command."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(db_path)), "pi.json")) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _retriever(store: MemoryStore, db_path: str) -> FactRetriever:
+    """Build a FactRetriever with the store-local retrieval config applied.
+
+    Today the only key read is ``temporal_decay_half_life`` (days; 0 or absent
+    = decay disabled, the historical default). Anything unparseable falls back
+    to disabled rather than failing the command."""
+    raw = _store_config(db_path).get("temporal_decay_half_life", 0)
+    try:
+        half_life = max(0, int(raw))
+    except (TypeError, ValueError):
+        half_life = 0
+    return FactRetriever(store, temporal_decay_half_life=half_life)
+
+
 def _dream(args: argparse.Namespace) -> int:
     """The dream queue verbs (docs/dreaming.md). mark/list/done/prune touch only
     the dedicated queue file; ``target`` additionally opens the memory store
@@ -83,7 +112,7 @@ def _dream(args: argparse.Namespace) -> int:
             # target: store-side composition — the memory store joins in here
             # (and only here) of the queue verbs.
             store = MemoryStore(db_path=_db_path(args))
-            ret = FactRetriever(store)
+            ret = _retriever(store, _db_path(args))
             try:
                 print(json.dumps(compose_target(ret, store, project=args.project)))
             finally:
@@ -516,7 +545,7 @@ def main(argv: list[str] | None = None) -> int:
             # A missing dir raises ValueError, surfaced by the shared JSON-error contract below.
             print(json.dumps(_skill_sync(a, store)))
             return 0
-        ret = FactRetriever(store)
+        ret = _retriever(store, _db_path(a))
         if a.cmd == "brief":
             a.budget, a.floor, a.skills = max(1, a.budget), max(0.0, a.floor), max(0, a.skills)
             print(json.dumps(brief(a.query, ret, store, budget=a.budget, floor=a.floor,
