@@ -1,6 +1,6 @@
 # Staleness annotation (age + stale flag at recall)
 
-Status: **proposed** — feature branch `feat/staleness` (LIA-939). One standalone
+Status: **shipped** — v0.11.0 (2026-12-12, PR #110). One standalone
 doc per branch (no roadmap index).
 
 ## Problem

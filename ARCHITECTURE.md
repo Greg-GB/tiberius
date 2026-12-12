@@ -152,7 +152,13 @@ call: the keyword core is the unrecording `_search`, the public `search` and
 the `_recorded`-wrapped vector paths each record once, and the
 probe/related/reason fallbacks route through the public `search`.
 
-**`search(q, category, min_trust, limit)`** — keyword pipeline. Discovery (candidate
+**`search(q, category, min_trust, limit)`** — keyword pipeline. The filler gate
+(`docs/filler-gate.md`) short-circuits pure-filler queries ("sure", "ok thanks")
+before FTS runs — an empty result and one counted skip in `filler_stats`, never
+a `pool_stats`/`query_misses` row; `filler_gate=False` (CLI `--no-filler-gate`)
+bypasses. Every returned row carries the staleness annotation (`age_days`,
+`stale` past the store-local `stale_after_days` threshold — annotation only,
+never re-ranked; `docs/staleness.md`). Discovery (candidate
 generation only — Jaccard/HRR still score the *original* query):
 1. `_expand_aliases`: if the query mentions an entity's canonical name or any
    alias (case-insensitive, word-boundary), the rest of that name set is
@@ -248,7 +254,7 @@ user text into candidate facts — one match per category:
 **CLI (`cli.py`).** The subprocess surface. DB resolution: `--db` >
 `$TIBERIUS_DB` > `~/.tiberius/memory.db`. Commands: search/brief/drift/probe/
 show/entities/related/reason/contradict/add/add-batch/feedback/remove/update/
-supersede/merge/list/stats/checkpoint/extract/hygiene/skill-sync/dream (the
+supersede/merge/list/stats/checkpoint/extract/hygiene/reextract/skill-sync/dream (the
 `dream` group: mark/list/done/prune/target — the mark queue lives in its own
 file, `--dream-db` > `$TIBERIUS_DREAM_DB` > `$HERMES_HOME/dream.db`,
 `docs/dreaming.md` — plus `share export/import`, the agent-to-agent bundle
