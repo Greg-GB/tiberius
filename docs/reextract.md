@@ -1,6 +1,6 @@
 # Entity re-extraction (cleanup path)
 
-Status: **proposed** — feature branch `feat/reextract` (LIA-937). One standalone
+Status: **shipped** — v0.11.0 (2026-12-12, PR #109). One standalone
 doc per branch (no roadmap index).
 
 ## Problem

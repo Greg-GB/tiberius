@@ -105,9 +105,14 @@ Files:
   (search / probe / show / entities / drift / related / reason) and the
   same write surface (`add`, `add_batch`, `update`, `remove`, `supersede`,
   `merge`, `list`, `stats`, `feedback`) plus session handoff (`checkpoint`,
-  `docs/checkpoint.md`). The two store-maintenance scans (`hygiene`,
-  `contradict`) are CLI + Hermes-provider surfaces — OpenCode deliberately
-  has no per-session maintenance tools. `list`,
+  `docs/checkpoint.md`). The store-maintenance scans (`hygiene`,
+  `contradict`) and the entity-link repair (`reextract`,
+  `docs/reextract.md`) are CLI + Hermes-provider surfaces — OpenCode deliberately
+  has no per-session maintenance tools. Recall rows carry the staleness
+  annotation (`age_days`, and `stale` past the store's `stale_after_days`
+  threshold — `docs/staleness.md`); the search chokepoint short-circuits
+  pure-filler queries ("sure", "ok thanks") into a counted skip
+  (`docs/filler-gate.md`). `list`,
   `search`, and `brief` take `--since` time filtering (`created_at` at or
   after; `docs/since.md`) and `--categories` / `--exclude-category` pool
   filtering (`docs/search-categories.md`). Every adapter also has
@@ -641,6 +646,7 @@ python3 -m tiberius.cli --db PATH reason "a" "b"
 python3 -m tiberius.cli --db PATH brief "query" [--budget N] [--since S]
 python3 -m tiberius.cli --db PATH drift "project" [--since S] [--budget N] [--top N] [--support T]
 python3 -m tiberius.cli --db PATH contradict [--category C] [--threshold T] [--top N]
+python3 -m tiberius.cli --db PATH reextract [fact_id] [--apply]   # entity-link repair; dry-run default (docs/reextract.md)
 python3 -m tiberius.cli --db PATH add "fact" [--category C] [--tags a,b] [--origin O]
 echo '["fact", {"content": "fact", "category": "project"}]' | python3 -m tiberius.cli --db PATH add-batch
 python3 -m tiberius.cli --db PATH feedback <id|id,...> helpful|unhelpful

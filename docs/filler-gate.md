@@ -1,6 +1,6 @@
 # Filler gate (zero-signal recall short-circuit)
 
-Status: **proposed** — feature branch `feat/filler-gate` (LIA-944). One standalone
+Status: **shipped** — v0.11.0 (2026-12-12, PR #108). One standalone
 doc per branch (no roadmap index).
 
 ## Problem

@@ -1,6 +1,6 @@
 ---
 name: tiberius-usage
-description: "Use when local memory tools are available (search / brief / drift / probe / show / entities / related / reason / add / add_batch / feedback / update / remove / supersede / merge / hygiene / list / stats / checkpoint). Recall before answering questions that may already be known; store only durable facts; rate recall quality after use; checkpoint session state at compaction."
+description: "Use when local memory tools are available (search / brief / drift / probe / show / entities / related / reason / add / add_batch / feedback / update / remove / supersede / merge / hygiene / reextract / list / stats / checkpoint). Recall before answering questions that may already be known; store only durable facts; rate recall quality after use; checkpoint session state at compaction."
 ---
 
 # Using Tiberius memory effectively
@@ -65,10 +65,22 @@ projects, and tools. Nothing leaves the machine.
   — whether real queries hit zero or thin FTS candidate pools, and how many
   ran degraded keyword-only (missing numpy, or unlinked
   `probe`/`related`/`reason`); a high `fallback_rate` means recall quality
-  data for the day came from the fallback path. Call it once at session
+  data for the day came from the fallback path. `filler.skips_7d` counts the
+  pure-filler queries ("sure", "ok thanks") the search gate short-circuited —
+  they never reach the pool counters. Call it once at session
   start or before `contradict` / bulk `remove` to size the sweep; browse the
   actual rows with `list` (`--order retrieval|recent|stale` for
   most-recalled / newest / oldest-updated).
+- **Recall rows carry age** — every recalled fact has `age_days` (since its
+  last update) and, past the store's `stale_after_days` threshold, `stale: true`
+  (docs/staleness.md). Annotation only, never re-ranked: discount volatile
+  state-asserting facts ("X holds card1", "server is DOWN") by age, but evergreen
+  decisions keep their standing. Fast staleness (created yesterday, contradicted
+  today) is not age's job — verify live state before acting on it.
+- **Entity graph repair** — `reextract [fact_id] [--apply]` rebuilds entity links
+  from fact content (dry-run by default: read `top_dropped` before applying).
+  For cleaning up links written by an old over-extracting resolver; facts linked
+  to namespaced (dream-share) entities are never touched (docs/reextract.md).
 - If recall returns nothing relevant, answer normally. Do not loop on
   rephrasings — one retry at most.
 
@@ -80,6 +92,14 @@ projects, and tools. Nothing leaves the machine.
 - With `memory_skill_search` / `memory_skill_load` (OpenCode / Pi, `skillDirs`
   set): search the catalog with a short query when the block has no match,
   then load the skill by id before acting on it.
+- **The catalog is populated by `skill-sync`, not by dropping files.** A
+  `<skill>/SKILL.md` on disk is invisible to `memory_skill_search` until you
+  run `python3 -m tiberius.cli --db <store> skill-sync --dir <dir-of-skills>`
+  — idempotent, one fact per skill keyed on the frontmatter name/description/
+  triggers, and bodies are read from disk at load (so editing a skill's *body*
+  needs no re-sync; only add/move/rename do). Re-run it after adding a skill.
+  Use `--prune` only when passing the COMPLETE list of skill dirs, or it
+  removes skill facts for dirs you did not pass.
 - Without those tools (e.g. Hermes): the same block is loaded with the
   harness's native skill loader (`skill_view`). In Pi with `skillDirs` set the
   catalog dirs are also indexed by the native skill system — the built-in
