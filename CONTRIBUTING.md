@@ -83,9 +83,11 @@ commits — this repo has no `Co-authored-by:` trailer convention.
   lands:
   - the feature design doc's `Status:` line, flipped from `unreleased` to
     `shipped — vX.Y.Z (YYYY-MM-DD)`;
-  - the README refresh: tool count and tool lists, the runtime-verified
-    line (with the date it was verified live), a CLI example line for any
-    new subcommand, and the "Full operation parity" surface list;
+  - the doc refresh: tool count and tool lists in `docs/tools.md` and the
+    harness docs, the runtime-verified lines in `docs/opencode.md` /
+    `docs/pi.md`, a CLI example line in `docs/cli.md` for any new
+    subcommand, the feature matrix in `README.md`, and the
+    "What's changed vs upstream" bullet in `docs/upstream-changes.md`;
   - the `ARCHITECTURE.md` refresh: provider action list, CLI command list,
     runtime-verification clause;
   - the `skills/tiberius-usage/SKILL.md` refresh: description and a usage
@@ -99,4 +101,5 @@ commits — this repo has no `Co-authored-by:` trailer convention.
 
 Add an adapter, don't fork the core: one file (or small dir) that talks to
 `cli.py` (or imports the core directly if the harness is Python), plus a
-section in the README. The golden eval applies to the core, not the adapter.
+`docs/<harness>.md` setup guide and a short install block in the README. The
+golden eval applies to the core, not the adapter.
