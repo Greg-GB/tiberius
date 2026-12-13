@@ -9,7 +9,7 @@ Usage:
     python3 scripts/bump_version.py            # show the current version
     python3 scripts/bump_version.py 0.9.0      # bump every file to 0.9.0
 
-Files synced (seven):
+Files synced (eight):
     pyproject.toml          version = "X.Y.Z"
     plugin.yaml             version: X.Y.Z
     package.json            "version" (root pi package manifest)
@@ -19,6 +19,8 @@ Files synced (seven):
                             the top-level "version" and the packages."."
                             entry — never a dependency entry (those sit
                             deeper in the indent, e.g. iconv-lite)
+    README.md               the pi install pin
+                            (git:github.com/Greg-GB/tiberius@vX.Y.Z)
 
 The script refuses to run when the files are not already in sync with
 pyproject.toml (drift is the bug this exists to prevent), and re-verifies
@@ -42,6 +44,7 @@ FILES = [
     ("pi/package.json", "json"),
     ("opencode/package-lock.json", "lockfile"),
     ("pi/package-lock.json", "lockfile"),
+    ("README.md", "readmepin"),
 ]
 
 
@@ -77,6 +80,11 @@ def file_version(rel: str, kind: str, expect: str) -> str | None:
         if top and dot and top.group(1) == expect and dot.group(1) == expect:
             return expect
         return None
+    if kind == "readmepin":
+        m = re.search(r"git:github\.com/Greg-GB/tiberius@v([^\s`)\]]+)", text)
+        if m and m.group(1) == expect:
+            return expect
+        return None
     return None
 
 
@@ -91,6 +99,11 @@ def write_version(rel: str, kind: str, old: str, new: str) -> None:
     elif kind == "lockfile":
         text = re.sub(r'^  "version": "%s",' % re.escape(old), f'  "version": "{new}",', text, count=1, flags=re.MULTILINE)
         text = re.sub(r'^      "version": "%s",' % re.escape(old), f'      "version": "{new}",', text, count=1, flags=re.MULTILINE)
+    elif kind == "readmepin":
+        text = re.sub(
+            r"git:github\.com/Greg-GB/tiberius@v%s" % re.escape(old),
+            f"git:github.com/Greg-GB/tiberius@v{new}",
+            text, count=1)
     (ROOT / rel).write_text(text, encoding="utf-8")
 
 
@@ -126,6 +139,8 @@ def main() -> int:
     for rel, kind in FILES:
         if kind == "lockfile":
             json.loads(read(rel))  # must still parse
+        if kind == "readmepin":
+            assert f"tiberius@v{new}" in read(rel)  # pin survived the rewrite
     print(f"bumped {cur} -> {new} across {len(FILES)} files; review `git diff` and commit for the release PR")
     return 0
 
