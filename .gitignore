@@ -12,3 +12,10 @@ build/
 *.db
 *.db-wal
 *.db-shm
+# Host-local agent skills deployed under skills/pi/ on the maintainer's box.
+# They load by absolute path and are never part of the distribution. Wildcard,
+# not explicit paths: local skill names must never appear in this public repo.
+# Bundled skills are safe either way — git ignores .gitignore rules for files
+# that are already tracked — the negation just documents the intent.
+skills/pi/*/
+!skills/pi/tiberius-dreaming/
