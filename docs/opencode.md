@@ -25,8 +25,9 @@ pip install numpy
 ```
 
 Alternative to cloning: `pip install 'hermes-plugin-tiberius @ git+https://github.com/Greg-GB/tiberius'`
-(the distribution name is a Hermes legacy — the importable package is `tiberius`).
-With a pip install the `pythonpath` option below is not needed.
+(the distribution name is a Hermes legacy — the importable package is `tiberius`, and the
+install also puts a `tiberius` console command on PATH). With a pip install the `pythonpath`
+option below is not needed.
 
 Smoke-test the engine directly before wiring the plugin (the repo's parent
 must be on `PYTHONPATH` — the same requirement the `pythonpath` option

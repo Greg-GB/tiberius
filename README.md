@@ -3,6 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
 [![Tests](https://github.com/Greg-GB/tiberius/actions/workflows/tests.yml/badge.svg)](https://github.com/Greg-GB/tiberius/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/tag/Greg-GB/tiberius?label=release)](https://github.com/Greg-GB/tiberius/tags)
 
 Local SQLite memory engine: structured facts with trust scoring and
 feedback training, FTS5 search, entity-graph compositional retrieval with
@@ -157,7 +158,17 @@ PYTHONPATH=/opt python3 -m tiberius.cli --db ~/.tiberius/memory.db add "the depl
 PYTHONPATH=/opt python3 -m tiberius.cli --db ~/.tiberius/memory.db search "deploy"
 ```
 
-All output is JSON. Full command reference: [docs/cli.md](docs/cli.md).
+All output is JSON — a `search` looks like:
+
+```json
+{"results": [{"fact_id": 1, "content": "the deploy key is in vault",
+  "category": "general", "trust_score": 0.5, "origin": "cli",
+  "score": 0.33, "age_days": 0, "...": "remaining fields omitted"}],
+ "count": 1, "total": 1}
+```
+
+Full command reference: [docs/cli.md](docs/cli.md). With `pip install` instead of a clone,
+the same CLI is also on PATH as the `tiberius` command (no PYTHONPATH juggling).
 
 ## Your data
 
