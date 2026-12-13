@@ -66,7 +66,9 @@ plugin's `skillDirs` option and the Hermes provider's `skill_dirs` config
 catalog facts whose id no longer appears in the given dirs.
 
 Or skip the PYTHONPATH entirely: `pip install 'hermes-plugin-tiberius @ git+https://github.com/Greg-GB/tiberius'`
-installs the package `tiberius`, and `python3 -m tiberius.cli` works as-is.
+installs the package `tiberius` plus a `tiberius` console command — `tiberius search "deploy"`
+works as-is (the distribution name is a Hermes legacy; the importable package and the
+command are both clean `tiberius`). `python3 -m tiberius.cli` remains the zero-install form.
 
 ### For agents
 

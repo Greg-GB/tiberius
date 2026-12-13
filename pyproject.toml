@@ -15,6 +15,11 @@ dependencies = [
     "numpy>=1.26,<3",
 ]
 
+[project.scripts]
+# After `pip install`, the engine is one clean command: `tiberius search "..."`.
+# Same CLI as `python3 -m tiberius.cli` (that form stays the zero-install path).
+tiberius = "tiberius.cli:main"
+
 [tool.setuptools]
 # The repo root itself is the `tiberius` package (see __init__.py); map it to the
 # project root so `pip install .` works regardless of the clone directory name.
