@@ -17,6 +17,8 @@ Python 3.11+.
 ## Tests
 
 - **Core** tests run anywhere with pytest alone: `python -m pytest -q`.
+- **Doc links**: `python3 scripts/check_docs.py` — every relative link and
+  anchor in the markdown tree must resolve (CI runs it on every push).
 - **Provider** tests import Hermes core (`agent`, `hermes_cli`, ...) and only
   run in an environment where Hermes is installed; `tests/conftest.py` skips
   their collection outside one, so the plain command above stays green.
