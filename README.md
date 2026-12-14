@@ -18,11 +18,17 @@ What's different: [docs/upstream-changes.md](docs/upstream-changes.md).
 
 ## A note on provenance
 
-Tiberius was developed alongside a local LLM (an AI coding agent) and human
-review. The whole codebase is small enough to read in one sitting, and every
-push is gated in CI by the core test suite, the plugin unit tests, and a
-19-query golden recall eval. But it will store **your personal memory**: read
-the code and verify the parts you rely on before you trust it with your data.
+Tiberius was developed with local AI on local hardware: an AI coding
+agent running a local model on the owner's own GPU box wrote the code,
+and a human reviewed it. No AI subscriptions, no cloud coding
+assistants. It is used the same way every day — Tiberius is the memory
+layer for local-model agents in exactly that workflow, so the project
+is its own testbed: the local models that build it are the ones that
+run on it. The whole codebase is small enough to read in one sitting,
+and every push is gated in CI by the core test suite, the plugin unit
+tests, and a 19-query golden recall eval. But it will store **your
+personal memory**: read the code and verify the parts you rely on
+before you trust it with your data.
 
 ## Why this exists
 
