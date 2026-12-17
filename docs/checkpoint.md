@@ -2,6 +2,12 @@
 
 Status: **shipped** — v0.6.6 (2026-10-31). One standalone doc per branch (no roadmap index).
 
+> Cross-session orientation lives in [`handoff.md`](handoff.md): a checkpoint is
+> keyed on a session id, a handoff on the working directory, so the next session
+> in a directory finds the previous one's state without the old session id. The
+> harness adapters promote a tool-set checkpoint to the directory's handoff at
+> session end.
+
 ## Problem
 
 Long sessions end in context compaction: the running history is replaced by a

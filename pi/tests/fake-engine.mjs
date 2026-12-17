@@ -9,6 +9,8 @@
  *
  *   TIBERIUS_FAKE_LOG         log file for invocations (JSON lines)
  *   TIBERIUS_FAKE_SKILLS_DIR  fixture dir placed in skill-dir tags
+ *   TIBERIUS_FAKE_HANDOFF     fixture lines for `handoff show` (one per line;
+ *                             unset = no active handoff)
  *   TIBERIUS_FAKE_FAIL        if set to a command name, that command fails with
  *                             {"error": ...} + exit 1 (failure-swallowing tests)
  *
@@ -264,6 +266,28 @@ switch (cmd) {
     // just acks.
     if (process.env.TIBERIUS_FAKE_FAIL === "dream") fail("dream");
     console.log(JSON.stringify({ marked: { event: flag("--event"), source: flag("--source") } }));
+    break;
+  }
+  case "handoff": {
+    if (process.env.TIBERIUS_FAKE_FAIL === "handoff") fail("handoff");
+    const [op, ...hoRest] = rest;
+    if (op === "show") {
+      // Emulates cli.py handoff show (docs/handoff.md): the scope's active
+      // handoff rows. TIBERIUS_FAKE_HANDOFF carries one line per row (the
+      // fixture); unset = no active handoff. Rows carry age_days so the
+      // section's age marker is exercised.
+      const lines = (process.env.TIBERIUS_FAKE_HANDOFF ?? "").split("\n").filter(Boolean);
+      const rows = lines.map((content, i) => ({
+        fact_id: 3001 + i, content, category: "handoff",
+        tags: `handoff:${flag("--scope") ?? ""}`, trust_score: 0.5,
+        created_at: "2026-12-15 00:00:00", updated_at: "2026-12-15 00:00:00", age_days: 2,
+      }));
+      console.log(JSON.stringify({ scope: flag("--scope") ?? "", results: rows, count: rows.length }));
+      break;
+    }
+    // set/clear/promote: ack with the echoed args (tests assert the argv,
+    // including --scope, not the effects).
+    console.log(JSON.stringify({ ok: true, cmd, args: rest }));
     break;
   }
   case "add":

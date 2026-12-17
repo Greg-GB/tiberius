@@ -9,6 +9,8 @@
  *
  *   TIBERUS_FAKE_LOG         log file for invocations (JSON lines)
  *   TIBERUS_FAKE_SKILLS_DIR  fixture dir placed in skill-dir tags
+ *   TIBERUS_FAKE_HANDOFF     fixture lines for `handoff show` (one per line;
+ *                            unset = no active handoff)
  *   TIBERUS_FAKE_FAIL        if set to a command name, that command fails with
  *                            {"error": ...} + exit 1 (failure-swallowing tests)
  *
@@ -251,6 +253,37 @@ switch (cmd) {
     for await (const chunk of process.stdin) input += chunk;
     const msgs = input.trim() ? JSON.parse(input) : [];
     console.log(JSON.stringify({ extracted: msgs.length }));
+    break;
+  }
+  case "checkpoint": {
+    if (process.env.TIBERUS_FAKE_FAIL === "checkpoint") fail("checkpoint");
+    // Emulates cli.py checkpoint (docs/checkpoint.md): set/show/clear return a
+    // success ack. Tests assert the argv, not the effect; a SUCCESSFUL set is
+    // what lets the tool mark the session dirty for handoff promotion
+    // (docs/handoff.md) — a failed set must not.
+    console.log(JSON.stringify({ ok: true, cmd, args: rest }));
+    break;
+  }
+  case "handoff": {
+    if (process.env.TIBERUS_FAKE_FAIL === "handoff") fail("handoff");
+    const [op] = rest;
+    if (op === "show") {
+      // Emulates cli.py handoff show (docs/handoff.md): the scope's active
+      // handoff rows. TIBERUS_FAKE_HANDOFF carries one line per row (the
+      // fixture); unset = no active handoff. Rows carry age_days so the
+      // surfaced block's age marker is exercised.
+      const lines = (process.env.TIBERUS_FAKE_HANDOFF ?? "").split("\n").filter(Boolean);
+      const rows = lines.map((content, i) => ({
+        fact_id: 3001 + i, content, category: "handoff",
+        tags: `handoff:${flag("--scope") ?? ""}`, trust_score: 0.5,
+        created_at: "2026-12-15 00:00:00", updated_at: "2026-12-15 00:00:00", age_days: 2,
+      }));
+      console.log(JSON.stringify({ scope: flag("--scope") ?? "", results: rows, count: rows.length }));
+      break;
+    }
+    // set/clear/promote: ack with the echoed args (tests assert the argv,
+    // including --scope, not the effects).
+    console.log(JSON.stringify({ ok: true, cmd, args: rest }));
     break;
   }
   default:

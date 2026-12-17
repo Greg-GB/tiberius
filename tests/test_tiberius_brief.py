@@ -189,6 +189,31 @@ def test_brief_entity_tier_skips_checkpoint_facts(tmp_path, capsys):
     assert out["entity_only"] == 0
 
 
+def test_brief_excludes_handoff_facts(tmp_path, capsys):
+    """docs/handoff.md: handoff facts are session state, not durable knowledge
+    — the pool and the entity tier both drop them, and 'total' describes the
+    same filtered pool (the same rule checkpoints already follow)."""
+    db = str(tmp_path / "m.db")
+    _seed(capsys, db, n=2)
+    _run(capsys, "--db", db, "handoff", "set", "task: AcmeWidget handoff line", "next: AcmeWidget test plan")
+    out = _run(capsys, "--db", db, "brief", "AcmeWidget")
+    assert out["total"] == 2  # the two handoff lines are out of the marker too
+    assert out["count"] <= 2
+    assert all(r["category"] != "handoff" for r in out["facts"])
+    # The entity tier: a ZetaDock-linked handoff fact below the pool's min_trust
+    # must not re-enter the pack via the probe path.
+    normal = _run(capsys, "--db", db, "add", "The ZetaDock launcher starts on boot.")
+    ho = _run(capsys, "--db", db, "handoff", "set", "--scope", str(tmp_path), "task: migrate the ZetaDock database")
+    ho_id = ho["fact_ids"][0]
+    for _ in range(6):  # 0.5 -> clamped 0.0: below the pool's min_trust (0.3)
+        _run(capsys, "--db", db, "feedback", str(ho_id), "unhelpful")
+    out = _run(capsys, "--db", db, "brief", "ZetaDock")
+    ids = [r["fact_id"] for r in out["facts"]]
+    assert normal["fact_id"] in ids
+    assert ho_id not in ids
+    assert out["entity_only"] == 0
+
+
 def test_brief_pool_excludes_superseded_facts(tmp_path, capsys):
     """docs/supersede.md: a superseded fact is out of the pool, and 'total'
     describes the same hidden pool, and the replacement is what surfaces."""

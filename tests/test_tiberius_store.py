@@ -616,6 +616,96 @@ def test_checkpoint_set_bounds(tmp_path):
     store.close()
 
 
+def test_handoff_set_show_clear_roundtrip_and_replace(tmp_path):
+    """docs/handoff.md: one active handoff per scope; set replaces the previous
+    one (old fact ids gone), show reads, clear deletes."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    scope = str(tmp_path / "project")
+    r1 = store.set_handoff(scope, ["task: ship the AcmeWidget", "next: write tests"])
+    assert r1["scope"] == scope
+    assert r1["replaced"] == 0
+    assert r1["added"] == 2
+    rows = store.list_by_tag(f"handoff:{scope}")
+    # Same-second created_at ties break by fact_id DESC — assert as a set.
+    assert {r["content"] for r in rows} == {"task: ship the AcmeWidget", "next: write tests"}
+    assert all(r["category"] == "handoff" and r["tags"] == f"handoff:{scope}" for r in rows)
+    old_ids = {r["fact_id"] for r in rows}
+    r2 = store.set_handoff(scope, ["task: ship the AcmeWidget v2"])
+    assert r2["replaced"] == 2
+    rows2 = store.list_by_tag(f"handoff:{scope}")
+    assert [r["content"] for r in rows2] == ["task: ship the AcmeWidget v2"]
+    assert not (old_ids & {r["fact_id"] for r in rows2})
+    assert store.delete_by_tag(f"handoff:{scope}") == 1
+    assert store.list_by_tag(f"handoff:{scope}") == []
+    store.close()
+
+
+def test_handoff_promote_moves_checkpoint_to_handoff(tmp_path):
+    """docs/handoff.md: promote MOVES the session's checkpoint rows (retag) —
+    same fact ids, content, and timestamps (the handoff's age is the
+    checkpoint's age); the scope's previous handoff rows are replaced; a double
+    promote and a checkpoint-less promote are no-ops that keep the handoff."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    scope = str(tmp_path / "project")
+    store.set_checkpoint("s1", ["task: ship the AcmeWidget", "next: write tests"])
+    cp_rows = store.list_by_tag("checkpoint:s1")
+    cp_ids = {r["fact_id"] for r in cp_rows}
+    cp_times = {r["fact_id"]: r["created_at"] for r in cp_rows}
+
+    res = store.promote_checkpoint("s1", scope)
+    assert res == {"session": "s1", "scope": scope, "promoted": 2, "replaced": 0}
+    ho = store.list_by_tag(f"handoff:{scope}")
+    assert {r["fact_id"] for r in ho} == cp_ids  # moved, not copied
+    assert {r["content"] for r in ho} == {"task: ship the AcmeWidget", "next: write tests"}
+    assert all(r["category"] == "handoff" and r["tags"] == f"handoff:{scope}" for r in ho)
+    assert all(r["created_at"] == cp_times[r["fact_id"]] for r in ho)
+    assert store.list_by_tag("checkpoint:s1") == []  # the checkpoint is gone with its session
+
+    # Double shutdown: the second promote finds no checkpoint rows — a no-op
+    # that keeps the handoff (the early return is what makes it safe).
+    res2 = store.promote_checkpoint("s1", scope)
+    assert res2 == {"session": "s1", "scope": scope, "promoted": 0, "replaced": 0}
+    assert {r["fact_id"] for r in store.list_by_tag(f"handoff:{scope}")} == cp_ids
+
+    # A checkpoint-less session promotes nothing and leaves the handoff alone.
+    res3 = store.promote_checkpoint("s-never", scope)
+    assert res3 == {"session": "s-never", "scope": scope, "promoted": 0, "replaced": 0}
+    assert {r["fact_id"] for r in store.list_by_tag(f"handoff:{scope}")} == cp_ids
+
+    # A new session's promote replaces the scope's handoff rows.
+    store.set_checkpoint("s2", ["task: the AcmeWidget v2"])
+    res4 = store.promote_checkpoint("s2", scope)
+    assert res4["promoted"] == 1
+    assert res4["replaced"] == 2
+    ho2 = store.list_by_tag(f"handoff:{scope}")
+    assert [r["content"] for r in ho2] == ["task: the AcmeWidget v2"]
+    store.close()
+
+
+def test_handoff_scopes_distinct_and_bounds(tmp_path):
+    """Scopes do not cross (a path-prefix scope must not match another scope's
+    handoff), scopes strip and may not contain a comma, and set takes 1-8
+    facts — the same rules as checkpoints (docs/handoff.md)."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    store.set_handoff("/proj/ab", ["task: alpha scope"])
+    store.set_handoff("/proj/abc", ["task: alpha-b scope"])
+    store.add_fact("An unrelated fact tagged for the x scope.", tags="misc,handoff:/proj/abx,misc2")
+    assert [r["content"] for r in store.list_by_tag("handoff:/proj/ab")] == ["task: alpha scope"]
+    assert [r["content"] for r in store.list_by_tag("handoff:/proj/abc")] == ["task: alpha-b scope"]
+    assert [r["content"] for r in store.list_by_tag("handoff:/proj/abx")] == ["An unrelated fact tagged for the x scope."]
+    with pytest.raises(ValueError):
+        store.set_handoff("/proj/a,b", ["task: comma scope"])
+    with pytest.raises(ValueError):
+        store.set_handoff("/proj/x", [])
+    with pytest.raises(ValueError):
+        store.set_handoff("/proj/x", [f"line {i}" for i in range(9)])
+    with pytest.raises(ValueError):
+        store.promote_checkpoint("a,b", "/proj/x")
+    with pytest.raises(ValueError):
+        store.promote_checkpoint("s1", "/proj/a,b")
+    store.close()
+
+
 def test_supersede_roundtrip_pointer_and_hiding(tmp_path):
     """docs/supersede.md: the old row keeps its row but is hidden from the
     default list, gets superseded_by/superseded_at, and stays readable via

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List
@@ -48,6 +49,10 @@ FACT_STORE_SCHEMA = {
         "• checkpoint — Session handoff: one active checkpoint per session (task/decisions/next as 1-8 short lines). "
         "op 'set' (default, takes 'facts' + 'session') replaces it; 'show' reads; 'clear' deletes. "
         "Set it at compaction or before ending a long task; the next session shows it instead of re-deriving state from prose.\n"
+        "• handoff — Directory handoff: one active handoff per working directory (1-8 short lines), the cross-session "
+        "sibling of checkpoint. op 'set' (default, takes 'facts', optional 'scope') replaces the directory's handoff; "
+        "'show' reads it; 'clear' deletes. Scope defaults to this process's working directory. Write it before ending a "
+        "session so the next session in the same directory starts oriented without the old session id (docs/handoff.md).\n"
         "• supersede — Replace a stale fact: inserts a replacement (normal add semantics) and hides the old one "
         "from recall; the old row stays readable via 'show' with superseded_by/superseded_at. 'content' is the "
         "replacement statement (must differ from every existing fact); 'category'/'tags' optional.\n"
@@ -67,7 +72,7 @@ FACT_STORE_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["add", "add_batch", "search", "probe", "show", "entities", "brief", "drift", "related", "reason", "contradict", "update", "remove", "list", "stats", "checkpoint", "supersede", "merge", "hygiene"]},
+            "action": {"type": "string", "enum": ["add", "add_batch", "search", "probe", "show", "entities", "brief", "drift", "related", "reason", "contradict", "update", "remove", "list", "stats", "checkpoint", "handoff", "supersede", "merge", "hygiene"]},
             "content": {"type": "string", "description": "Fact content (required for 'add'; for 'supersede' the replacement statement)."},
             "query": {"type": "string", "description": "Search query (required for 'search'/'brief')."},
             "facts": {"type": "array", "minItems": 1,
@@ -77,7 +82,7 @@ FACT_STORE_SCHEMA = {
                                                "category": {"type": "string"},
                                                "tags": {"type": "string"}},
                                             "required": ["content"]}]},
-                      "description": "Facts to add in one call (action 'add_batch'): strings or objects with content (plus optional category, tags). Validated up front, committed per item; a bad item errors with its index and nothing executes (docs/batch.md). For 'checkpoint' op 'set': 1-8 short handoff lines, one string each (task/decision/state/next)."},
+                      "description": "Facts to add in one call (action 'add_batch'): strings or objects with content (plus optional category, tags). Validated up front, committed per item; a bad item errors with its index and nothing executes (docs/batch.md). For 'checkpoint'/'handoff' op 'set': 1-8 short handoff lines, one string each (task/decision/state/next)."},
             "project": {"type": "string", "description": "Project name for 'drift' (its plan facts are the 'plan'-tagged facts that name it)."},
             "budget": {"type": "integer", "description": "'brief'/'drift': token budget for the pack (default: 300)."},
             "support": {"type": "number", "description": "'drift': min overlap coefficient for a state fact to count as a plan-claim echo (default: 0.15)."},
@@ -96,8 +101,9 @@ FACT_STORE_SCHEMA = {
             "exclude_origin": {"type": "string",
                                "description": "Drop facts written by this origin from recall results; legacy rows with no recorded origin are kept."},
             "session": {"type": "string", "description": "'checkpoint' (required): the session id the checkpoint belongs to (e.g. the harness session id)."},
+            "scope": {"type": "string", "description": "'handoff' (optional): the handoff scope — a working directory. Defaults to this process's working directory; pass it explicitly when the harness runs elsewhere (docs/handoff.md)."},
             "op": {"type": "string", "enum": ["set", "show", "clear"],
-                   "description": "'checkpoint' only: the operation (default 'set'). 'set' replaces the session's active checkpoint with 'facts'; 'show' reads it; 'clear' deletes it."},
+                   "description": "'checkpoint'/'handoff': the operation (default 'set'). 'set' replaces the session's active checkpoint / the scope's active handoff with 'facts'; 'show' reads it; 'clear' deletes it."},
             "tags": {"type": "string", "description": "Comma-separated tags."},
             "trust_delta": {"type": "number", "description": "Trust adjustment for 'update'."},
             "min_trust": {"type": "number", "description": "Minimum trust filter (default: 0.3; 'hygiene' defaults to 0.45)."},
@@ -595,6 +601,7 @@ class TiberiusMemoryProvider(MemoryProvider):
             "stats": lambda self, a: json.dumps(self._store.stats()),
             "add_batch": lambda self, a: self._add_batch(a),
             "checkpoint": lambda self, a: self._checkpoint(a),
+            "handoff": lambda self, a: self._handoff(a),
             "supersede": lambda self, a: self._supersede(a),
             "merge": lambda self, a: self._merge(a),
             "hygiene": lambda self, a: json.dumps(self._retriever.hygiene(
@@ -642,6 +649,40 @@ class TiberiusMemoryProvider(MemoryProvider):
             if len(facts) > 8:
                 return tool_error("checkpoint set takes at most 8 facts — a handoff, not a backup")
             return json.dumps(self._store.set_checkpoint(session, facts, origin=self._origin()))
+        except ValueError as e:
+            return tool_error(str(e))
+
+    def _handoff(self, a: dict) -> str:
+        """Directory handoff (docs/handoff.md): one active handoff per scope
+        (a working directory), the cross-session sibling of checkpoint.
+        op 'set' (default) replaces, 'show' reads, 'clear' deletes. 'scope' is
+        optional — it defaults to this process's working directory, resolved."""
+        if not self._store:
+            return tool_error("store unavailable")
+        scope = a.get("scope")
+        if scope is None:
+            scope = os.path.realpath(os.getcwd())
+        elif not isinstance(scope, str) or not scope.strip():
+            return tool_error("handoff 'scope' must be a non-empty string when given")
+        else:
+            scope = os.path.realpath(scope)
+        op = a.get("op", "set")
+        if op not in ("set", "show", "clear"):
+            return tool_error("handoff op must be one of: set, show, clear")
+        try:
+            if op == "show":
+                rows = self._store.list_by_tag(f"handoff:{scope}")
+                return json.dumps({"scope": scope, "results": rows, "count": len(rows)})
+            if op == "clear":
+                return json.dumps({"scope": scope,
+                                   "cleared": self._store.delete_by_tag(f"handoff:{scope}")})
+            facts = a.get("facts")
+            if (not isinstance(facts, list) or not facts
+                    or not all(isinstance(f, str) and f.strip() for f in facts)):
+                return tool_error("handoff set requires a non-empty 'facts' list of non-empty strings (1-8 lines)")
+            if len(facts) > 8:
+                return tool_error("handoff set takes at most 8 facts — a handoff, not a backup")
+            return json.dumps(self._store.set_handoff(scope, facts, origin=self._origin()))
         except ValueError as e:
             return tool_error(str(e))
 

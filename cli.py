@@ -20,6 +20,10 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli [--db PATH] checkpoint set <session> "task: …" ["decision: …" ...]   # replace (one active per session)
   python3 -m tiberius.cli [--db PATH] checkpoint show <session>
   python3 -m tiberius.cli [--db PATH] checkpoint clear <session>
+  python3 -m tiberius.cli [--db PATH] handoff set [--scope DIR] "task: …" ["next: …" ...]   # replace (one active per directory; default scope = cwd)
+  python3 -m tiberius.cli [--db PATH] handoff show [--scope DIR]
+  python3 -m tiberius.cli [--db PATH] handoff clear [--scope DIR]
+  python3 -m tiberius.cli [--db PATH] handoff promote <session> [--scope DIR]   # move a session's checkpoint to the directory's handoff
   python3 -m tiberius.cli [--db PATH] skill-sync --dir DIR [--dir DIR ...] [--prune]
   echo '[{"role":"user","content":"..."}]' | python3 -m tiberius.cli [--db PATH] extract
   python3 -m tiberius.cli dream mark --source hermes --session ID --event TYPE --turn TID --summary "..." --evidence "..." [--fact-ids 1,2]
@@ -499,6 +503,17 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("facts", nargs="+", metavar="FACT")
     csub.add_parser("show", help="read the session's active checkpoint").add_argument("session")
     csub.add_parser("clear", help="delete the session's checkpoint").add_argument("session")
+    s = sub.add_parser("handoff", help="directory handoff: one active handoff per scope, found by directory without the old session id (docs/handoff.md)")
+    hsub = s.add_subparsers(dest="ho_op", required=True)
+    SCOPE_HELP = "the handoff scope (default: the current working directory, resolved)"
+    hs = hsub.add_parser("set", help="replace the scope's handoff with 1-8 handoff lines")
+    hs.add_argument("facts", nargs="+", metavar="FACT")
+    hs.add_argument("--scope", help=SCOPE_HELP)
+    hsub.add_parser("show", help="read the scope's active handoff").add_argument("--scope", help=SCOPE_HELP)
+    hsub.add_parser("clear", help="delete the scope's handoff").add_argument("--scope", help=SCOPE_HELP)
+    hp = hsub.add_parser("promote", help="move the session's checkpoint to the scope's handoff (a no-op without one)")
+    hp.add_argument("session")
+    hp.add_argument("--scope", help=SCOPE_HELP)
     s = sub.add_parser("extract", help="regex-extract facts from a JSON message list on stdin")
     s.add_argument("--origin", default="cli", help="writer tag recorded on extracted rows (default: cli)")
     s.add_argument("--broad", action="store_true",
@@ -660,6 +675,24 @@ def main(argv: list[str] | None = None) -> int:
                                   "count": len(rows)}))
                 return 0
             print(json.dumps({"session": a.session, "cleared": store.delete_by_tag(tag)}))
+            return 0
+        elif a.cmd == "handoff":
+            # Scope defaults to the resolved working directory — the harness
+            # adapters pass their own explicitly; a bare CLI call means "here".
+            scope = os.path.realpath(a.scope) if a.scope else os.path.realpath(os.getcwd())
+            tag = f"handoff:{scope}"
+            if a.ho_op == "set":
+                print(json.dumps(store.set_handoff(scope, a.facts, origin="cli")))
+                return 0
+            if a.ho_op == "show":
+                rows = store.list_by_tag(tag)
+                print(json.dumps({"scope": scope, "results": [_row(r, _stale_after) for r in rows],
+                                  "count": len(rows)}))
+                return 0
+            if a.ho_op == "promote":
+                print(json.dumps(store.promote_checkpoint(a.session, scope)))
+                return 0
+            print(json.dumps({"scope": scope, "cleared": store.delete_by_tag(tag)}))
             return 0
         elif a.cmd == "supersede":
             try:

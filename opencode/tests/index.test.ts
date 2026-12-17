@@ -28,6 +28,7 @@ import tiberiusPlugin, {
   messageText,
   renderBrief,
   renderDrift,
+  renderHandoffBlock,
   ageMarker,
   renderSkillBlock,
   runEngine,
@@ -379,11 +380,17 @@ interface CtxHandle {
   pushEvent: (ev: any) => void;
   endEvents: () => void;
   setTranscript: (sessionID: string, msgs: any[]) => void;
+  setDirectory: (sessionID: string, directory: string) => void;
 }
 
 function makeCtx(options: Record<string, unknown>): CtxHandle {
   const tools: any[] = [];
   const transcripts = new Map<string, any[]>();
+  // Session directories (docs/handoff.md): ctx.session.get resolves the
+  // session record the handoff scope comes from. Unset sessions resolve to
+  // an empty directory — the plugin then omits --scope and the CLI's own
+  // cwd default applies.
+  const directories = new Map<string, string>();
   let contextHandler: (event: any) => Promise<void>;
   const queue: any[] = [];
   let resolveWait: (() => void) | null = null;
@@ -401,6 +408,7 @@ function makeCtx(options: Record<string, unknown>): CtxHandle {
         contextHandler = handler;
       },
       context: async ({ sessionID }: { sessionID: string }) => transcripts.get(sessionID) ?? [],
+      get: async ({ sessionID }: { sessionID: string }) => ({ location: { directory: directories.get(sessionID) ?? "" } }),
     },
     event: {
       subscribe: () => ({
@@ -438,6 +446,9 @@ function makeCtx(options: Record<string, unknown>): CtxHandle {
     setTranscript: (sessionID: string, msgs: any[]) => {
       transcripts.set(sessionID, msgs);
     },
+    setDirectory: (sessionID: string, directory: string) => {
+      directories.set(sessionID, directory);
+    },
   };
 }
 
@@ -471,12 +482,14 @@ test("skill options unset: zero skill behavior (no skill calls, no skill tools, 
   await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
     const ev = ctxEvent("ses1", ["help me with memory recall"]);
     await h.contextHandler(ev);
-    // Only the pre-existing per-turn fact search — nothing skill-related.
-    assert.deepEqual(logEntries().map((e) => e.argv), [A("search", "help me with memory recall", "--top", "10")]);
+    // The directory-handoff load (docs/handoff.md) runs first on the session's
+    // first dispatch, then the pre-existing per-turn fact search — nothing
+    // skill-related. No active handoff (fixture unset), so no block is pushed.
+    assert.deepEqual(logEntries().map((e) => e.argv), [A("handoff", "show"), A("search", "help me with memory recall", "--top", "10")]);
     assert.equal(ev.system.length, 1);
     assert.ok(ev.system[0].text.startsWith("Relevant stored memory"));
     assert.ok(!h.tools.some((t) => t.name.startsWith("memory_skill_")));
-    assert.equal(h.tools.length, 18);
+    assert.equal(h.tools.length, 19);
   });
 });
 
@@ -487,6 +500,7 @@ test("session start: skill-sync once, trust-floor block, per-turn skill search, 
     assert.deepEqual(
       logEntries().map((e) => e.argv),
       [
+        A("handoff", "show"), // the directory-handoff load leads the first dispatch (docs/handoff.md)
         A("skill-sync", "--dir", SKILLS_DIR),
         A("list", "--category", "skill", "--top", "2"),
         A("search", "help me with memory recall", "--category", "skill", "--top", "3"),
@@ -506,7 +520,7 @@ test("session start: skill-sync once, trust-floor block, per-turn skill search, 
     // Same user message re-dispatched within the turn: zero engine calls.
     const ev1b = ctxEvent("ses1", ["help me with memory recall"]);
     await h.contextHandler(ev1b);
-    assert.equal(logEntries().length, 4);
+    assert.equal(logEntries().length, 5);
     assert.equal(ev1b.system.length, 0);
   });
 });
@@ -517,8 +531,8 @@ test("second turn: only skills new to the turn are pushed (floor and per-turn sh
     const ev2 = ctxEvent("ses1", ["help me with memory recall", "formatting a report please"]);
     await h.contextHandler(ev2);
     // Turn 2 adds only the per-turn skill search + fact search (no re-sync,
-    // no floor re-list).
-    assert.deepEqual(logEntries().map((e) => e.argv).slice(4), [
+    // no floor re-list, no handoff re-load — turn 1 led with it).
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(5), [
       A("search", "formatting a report please", "--category", "skill", "--top", "3"),
       A("search", "formatting a report please", "--top", "10"),
     ]);
@@ -538,16 +552,18 @@ test("injectPerTurn: false keeps the session-start floor only (no per-turn skill
     assert.deepEqual(
       logEntries().map((e) => e.argv),
       [
+        A("handoff", "show"), // the directory-handoff load leads the first dispatch (docs/handoff.md)
         A("skill-sync", "--dir", SKILLS_DIR),
         A("list", "--category", "skill", "--top", "2"),
         A("search", "help me with memory recall", "--top", "4"), // one-shot fact injection (injectTop default 4)
       ],
     );
     assert.equal(ev1.system.length, 2); // floor + one-shot fact block
-    // Second turn: nothing (one-shot already done, per-turn skill search off).
+    // Second turn: nothing (one-shot already done, per-turn skill search off,
+    // handoff already loaded).
     const ev2 = ctxEvent("ses1", ["help me with memory recall", "formatting a report please"]);
     await h.contextHandler(ev2);
-    assert.equal(logEntries().length, 3);
+    assert.equal(logEntries().length, 4);
     assert.equal(ev2.system.length, 0);
   });
 });
@@ -557,7 +573,7 @@ test("skill tools are registered only when skillDirs is set", async () => {
     const names = h.tools.map((t) => t.name);
     assert.ok(names.includes("memory_skill_search"));
     assert.ok(names.includes("memory_skill_load"));
-    assert.equal(h.tools.length, 20);
+    assert.equal(h.tools.length, 21); // 18 base + memory_handoff + 2 skill tools
   });
 });
 
@@ -618,7 +634,9 @@ test("memory_brief calls the engine, renders the block, and marks shown facts as
     // the per-turn injector must not re-push them.
     const ev = ctxEvent("ses1", ["user memory preferences"]);
     await h.contextHandler(ev);
-    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("search", "user memory preferences", "--top", "10")]);
+    // The first dispatch leads with the directory-handoff load (docs/handoff.md),
+    // then the fact search; 1001 was already shown by the brief, so nothing injects.
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("handoff", "show"), A("search", "user memory preferences", "--top", "10")]);
     assert.equal(ev.system.length, 0); // 1001 was already shown by the brief
   });
 });
@@ -686,7 +704,9 @@ test("memory_show calls the engine, passes the fact id, and marks the fact seen"
     // shown by the show call — so nothing injects.
     const ev = ctxEvent("ses1", ["user memory preferences"]);
     await h.contextHandler(ev);
-    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("search", "user memory preferences", "--top", "10")]);
+    // The first dispatch leads with the directory-handoff load (docs/handoff.md),
+    // then the fact search; 1001 was already shown by memory_show, so nothing injects.
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("handoff", "show"), A("search", "user memory preferences", "--top", "10")]);
     assert.equal(ev.system.length, 0); // 1001 was already shown by memory_show
   });
 });
@@ -796,6 +816,79 @@ test("memory_checkpoint sends checkpoint argv per op and passes the result throu
   });
 });
 
+// --- directory handoff (docs/handoff.md) ---------------------------------------
+
+test("memory_handoff sends handoff argv per op; scope defaults to the session's working directory", async () => {
+  await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
+    h.setDirectory("ses1", "/work/acme");
+    const tool = h.tools.find((t) => t.name === "memory_handoff");
+    assert.ok(tool);
+    // op 'set' (default): the facts + the scope resolved from the session record.
+    const r = await tool.execute({ facts: ["task: ship it", "next: test it"] }, { sessionID: "ses1" });
+    assert.ok(JSON.parse(r.content)); // the fake engine's echo, passed through as JSON
+    assert.deepEqual(logEntries().map((e) => e.argv), [A("handoff", "set", "task: ship it", "next: test it", "--scope", "/work/acme")]);
+    // An explicit scope wins over the session directory.
+    await tool.execute({ op: "show", scope: "/somewhere/else" }, { sessionID: "ses1" });
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("handoff", "show", "--scope", "/somewhere/else")]);
+    // clear: no facts sent.
+    await tool.execute({ op: "clear" }, { sessionID: "ses1" });
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(2), [A("handoff", "clear", "--scope", "/work/acme")]);
+    // A session with no directory record and no explicit scope: no --scope (the
+    // CLI's own cwd default applies).
+    await tool.execute({ op: "show" }, { sessionID: "ses-nodir" });
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(3), [A("handoff", "show")]);
+  });
+});
+
+test("handoff: the first dispatch surfaces the directory handoff at the top of the system prompt", async () => {
+  process.env.TIBERUS_FAKE_HANDOFF = "task: ship the AcmeWidget\nnext: write tests";
+  try {
+    await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
+      h.setDirectory("ses1", "/work/acme");
+      const ev = ctxEvent("ses1", ["what was I doing"]);
+      await h.contextHandler(ev);
+      // The handoff load leads the first dispatch, scoped to the session directory.
+      assert.deepEqual(logEntries().map((e) => e.argv)[0], A("handoff", "show", "--scope", "/work/acme"));
+      // The block lands FIRST in the system prompt — orientation before recall.
+      assert.equal(ev.system.length, 1);
+      assert.match(ev.system[0].text, /^Directory handoff from earlier work in this directory \(2d old\) — verify before acting:/);
+      assert.match(ev.system[0].text, /- task: ship the AcmeWidget/);
+      assert.match(ev.system[0].text, /- next: write tests/);
+      // One load per session: a second dispatch does not re-load (only the fact search).
+      const before = logEntries().length;
+      await h.contextHandler(ctxEvent("ses1", ["database sqlite"]));
+      assert.equal(logEntries().length, before + 1);
+    });
+  } finally {
+    delete process.env.TIBERUS_FAKE_HANDOFF;
+  }
+});
+
+test("handoff: a checkpoint set through the tool promotes to the directory handoff on the completed turn", async () => {
+  await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
+    h.setDirectory("ses1", "/work/acme");
+    const tool = h.tools.find((t) => t.name === "memory_checkpoint");
+    // A successful set marks the session dirty for promotion.
+    await tool.execute({ op: "set", session: "ses1", facts: ["task: ship it"] }, { sessionID: "ses1" });
+    assert.deepEqual(logEntries().map((e) => e.argv), [A("checkpoint", "set", "ses1", "task: ship it")]);
+    // The completed turn: extract the user message, then promote the checkpoint
+    // (entry 0 is the checkpoint set above; the loop appends extract + promote).
+    const transcript = [{ type: "user", id: "u1", text: "working on the acme widget task" }];
+    h.setTranscript("ses1", transcript);
+    h.pushEvent({ id: "e1", created: 0, type: "session.execution.succeeded", durable: {}, data: { sessionID: "ses1" } });
+    const entries = await waitForLog(3);
+    assert.deepEqual(entries[1].argv, A("extract", "--origin", "opencode"));
+    assert.deepEqual(entries[2].argv, A("handoff", "promote", "ses1", "--scope", "/work/acme"));
+    // The dirty flag cleared: a second completed turn (new message, no fresh
+    // checkpoint) extracts but does NOT re-promote.
+    h.setTranscript("ses1", [...transcript, { type: "user", id: "u2", text: "now finishing the tests" }]);
+    h.pushEvent({ id: "e2", created: 0, type: "session.execution.succeeded", durable: {}, data: { sessionID: "ses1" } });
+    const entries2 = await waitForLog(4);
+    assert.deepEqual(entries2[3].argv, A("extract", "--origin", "opencode"));
+    assert.equal(entries2.filter((e) => e.argv[2] === "handoff").length, 1); // still just the one promote
+  });
+});
+
 test("memory_supersede sends supersede argv with optional flags and passes the result through", async () => {
   await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
     const tool = h.tools.find((t) => t.name === "memory_supersede");
@@ -870,7 +963,9 @@ test("memory_drift calls the engine, renders the block, and marks shown facts as
     // query returns only 1001 — shown by the drift pack — so nothing injects.
     const ev = ctxEvent("ses1", ["user memory preferences"]);
     await h.contextHandler(ev);
-    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("search", "user memory preferences", "--top", "10")]);
+    // The first dispatch leads with the directory-handoff load (docs/handoff.md),
+    // then the fact search; 1001 was already shown by the drift pack, so nothing injects.
+    assert.deepEqual(logEntries().map((e) => e.argv).slice(1), [A("handoff", "show"), A("search", "user memory preferences", "--top", "10")]);
     assert.equal(ev.system.length, 0); // 1001 was already shown by the drift
   });
 });
@@ -1041,12 +1136,27 @@ test("skill-sync failure is swallowed: dispatch continues and the floor still la
       await h.contextHandler(ev); // must not throw — memory never breaks dispatch
       assert.ok(ev.system.some((s) => s.text.startsWith("Skills available this session")));
       const argvs = logEntries().map((e) => e.argv);
-      assert.deepEqual(argvs[0], A("skill-sync", "--dir", SKILLS_DIR)); // the attempted (failed) sync
+      assert.deepEqual(argvs[0], A("handoff", "show")); // the handoff load leads the first dispatch
+      assert.deepEqual(argvs[1], A("skill-sync", "--dir", SKILLS_DIR)); // the attempted (failed) sync
       assert.ok(argvs.some((a) => a[2] === "list" && a[4] === "skill")); // floor list still ran
     } finally {
       delete process.env.TIBERUS_FAKE_FAIL;
     }
   });
+});
+
+test("renderHandoffBlock: age header + rows, oldest row's age is the handoff's age", () => {
+  const block = renderHandoffBlock([
+    { content: "task: ship the AcmeWidget", age_days: 2 },
+    { content: "next: write tests", age_days: 0, stale: true },
+  ]);
+  const lines = block.split("\n");
+  assert.equal(lines[0], "Directory handoff from earlier work in this directory (2d old) — verify before acting:");
+  assert.equal(lines[1], "- task: ship the AcmeWidget");
+  assert.equal(lines[2], "- next: write tests ⚠stale 0d");
+  // A same-day handoff carries no age phrase.
+  const fresh = renderHandoffBlock([{ content: "task: x", age_days: 0 }]);
+  assert.ok(fresh.startsWith("Directory handoff from earlier work in this directory — verify before acting:"));
 });
 
 test("ageMarker annotates stale rows only", () => {

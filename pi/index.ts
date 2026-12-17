@@ -57,15 +57,21 @@
  *     memory_show / memory_entities / memory_related / memory_reason /
  *     memory_add / memory_add_batch / memory_feedback / memory_update /
  *     memory_remove / memory_list / memory_stats / memory_checkpoint /
- *     memory_supersede / memory_merge — the same operation surface as the
- *     Hermes provider and the OpenCode plugin (skills/tiberius-usage/
- *     SKILL.md says how to use them well)
+ *     memory_handoff / memory_supersede / memory_merge — the same operation
+ *     surface as the Hermes provider and the OpenCode plugin
+ *     (skills/tiberius-usage/SKILL.md says how to use them well)
  *   - context: before_agent_start — each new user message is searched and
  *     newly relevant facts accumulate in the `tiberius` system-prompt
  *     section (pi diffs section changes into small patch messages, so the
  *     cached prefix survives); injectPerTurn: false reverts to a one-shot
  *     push on the session's first user message
- *   - session start: skill-sync + trust floor (skillDirs only)
+ *   - session start: the directory's active handoff (docs/handoff.md) is
+ *     loaded and surfaced at the top of the section — a new session in a
+ *     directory starts oriented from the previous session's structured
+ *     state, without being asked; skill-sync + trust floor (skillDirs only)
+ *   - session shutdown: the session's checkpoint is promoted to the
+ *     directory's handoff (best-effort, before the engine children are
+ *     killed), then in-flight engines are killed
  *   - agent_settled: regex-extract statements from new user messages
  *     (idempotent delta), skill usage feedback (a loaded SKILL.md earns
  *     one `feedback helpful` per session), dream marks (dreamDb only)
@@ -204,6 +210,10 @@ export const ENGINE_TIMEOUT_MS = 30_000;
 // engine must not hold the user's prompt for 30s, so it gets its own,
 // shorter deadline.
 export const INJECT_TIMEOUT_MS = 10_000;
+// The shutdown promote (docs/handoff.md) runs before the engine children are
+// killed: a hung engine must not stall the host's quit, so it gets its own,
+// short deadline too.
+export const PROMOTE_TIMEOUT_MS = 5_000;
 // A store with fewer facts than this is "new": on the session's first user
 // run the section carries a bootstrap note, so an empty search reads as
 // "nothing stored yet" rather than "nothing relevant".
@@ -537,16 +547,35 @@ export function renderDrift(r: EngineResult, project: string): string {
   return lines.join("\n");
 }
 
+// The directory-handoff block (docs/handoff.md): the previous session's
+// structured state, loaded once at session start. Age is annotation only —
+// the decision was "age marker, no TTL": the reader sees how old the handoff
+// is and decides whether it still applies.
+export function renderHandoffLines(
+  rows: { content: string; age_days?: number; stale?: boolean }[] | null,
+): string[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const ages = rows.map((r) => (typeof r.age_days === "number" ? r.age_days : 0));
+  const oldest = Math.max(...ages); // the oldest row's age IS the handoff's age
+  const header = `Directory handoff from earlier work in this directory${oldest > 0 ? ` (${oldest}d old)` : ""} — verify before acting:`;
+  return [header, ...rows.map((r) => `- ${r.content}${ageMarker(r)}`)];
+}
+
 // The cumulative `tiberius` system-prompt section: this session's injected
 // facts and ranked skills. Append-only per session (pi diffs section
 // changes into small patch messages, keeping the cached prefix); "" when
-// empty, in which case no section is set.
+// empty, in which case no section is set. The handoff block (when present)
+// leads: it is the session's orientation, not a recall.
 export function renderMemorySection(
   factLines: string[],
   skillLines: string[],
   coldTotal?: number | null,
+  handoffLines: string[] = [],
 ): string {
   const lines: string[] = [];
+  if (handoffLines.length) {
+    lines.push(...handoffLines);
+  }
   if (typeof coldTotal === "number") {
     lines.push(
       `Store is new (${coldTotal} fact${coldTotal === 1 ? "" : "s"}): a search that returns nothing means nothing matching is stored — durable facts you learn (preferences, decisions, environment) belong in memory_add.`,
@@ -597,6 +626,11 @@ type SessionState = {
   floorPending: boolean; // session-start floor not yet emitted
   floorFacts: { fact_id: number; content: string; tags?: string }[];
   synced: boolean; // skill-sync already run for this session
+  // directory handoff (docs/handoff.md): the session-start load runs once
+  // (handoffChecked, marked BEFORE the call — outage discipline); the rows
+  // it read lead the section for the whole session (null = not loaded yet)
+  handoffChecked: boolean;
+  handoffRows: { content: string; age_days?: number; stale?: boolean }[] | null;
   // settled handler: every entry id seen by a previous settled pass —
   // the per-settle delta is what is new against this set (one tracker for
   // extraction, skill feedback, and dream marks; entries without ids are
@@ -619,6 +653,8 @@ function freshState(): SessionState {
     floorPending: false,
     floorFacts: [],
     synced: false,
+    handoffChecked: false,
+    handoffRows: null,
     seenEntryIds: new Set(),
     skillFeedbackSent: new Set(),
     dreamMarked: new Set(),
@@ -1057,6 +1093,32 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   });
 
   pi.registerTool({
+    name: "memory_handoff",
+    label: "Memory Handoff",
+    description:
+      "Directory handoff: one active handoff per working directory (1-8 short lines) — the cross-session sibling of memory_checkpoint. op 'set' (default) replaces the directory's handoff with 'facts'; 'show' reads it; 'clear' deletes it. scope defaults to the current working directory. Write it before ending a session so the next session in the same directory starts oriented without the old session id (docs/handoff.md).",
+    promptSnippet: "Directory handoff (set/show/clear)",
+    parameters: Type.Object({
+      op: Type.Optional(Type.Union([Type.Literal("set"), Type.Literal("show"), Type.Literal("clear")], { description: "set (default) | show | clear" })),
+      facts: Type.Optional(Type.Array(Type.String(), { description: "Handoff lines for op 'set' (1-8, one line each)" })),
+      scope: Type.Optional(Type.String({ description: "Directory the handoff belongs to (default: the current working directory)" })),
+    }),
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
+      const op = params.op ?? "set";
+      const args = ["handoff", op];
+      if (op === "set" && Array.isArray(params.facts)) args.push(...params.facts.map(String));
+      // Scope defaults to the current working directory (the session's cwd
+      // from the context — the same directory the session-start load reads).
+      const scope = (typeof params.scope === "string" && params.scope) || (ctx?.cwd ? String(ctx.cwd) : "");
+      if (scope) args.push("--scope", scope);
+      const r = await callEngine(engine, baseArgs, args, undefined, env);
+      const { text, isError } = resultText(r, "engine call failed");
+      return { content: [{ type: "text", text }], details: undefined, isError };
+    },
+  });
+
+  pi.registerTool({
     name: "memory_supersede",
     label: "Memory Supersede",
     description:
@@ -1167,9 +1229,26 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     return { skillPaths: skillDirs };
   });
 
-  // --- session start: skill-sync + trust floor (skillDirs only) --------------
+  // --- session start: directory handoff load, skill-sync + trust floor -----
   pi.on("session_start", async (_event, ctx) => {
     const st = stateFor(sessionKey(ctx));
+    // Directory handoff (docs/handoff.md): load this directory's active
+    // handoff once per session — the previous session's structured state,
+    // surfaced at the top of the section on the first run without being
+    // asked. Outage discipline: mark BEFORE the call (a down engine skips
+    // the load rather than re-delaying every later session_start); the
+    // section renders without the block.
+    if (!st.handoffChecked) {
+      st.handoffChecked = true;
+      try {
+        const hoArgs = ["handoff", "show"];
+        if (typeof ctx?.cwd === "string" && ctx.cwd) hoArgs.push("--scope", ctx.cwd);
+        const r = await runEngine(engine, baseArgs, hoArgs, undefined, env, INJECT_TIMEOUT_MS);
+        st.handoffRows = (r?.results ?? []) as SessionState["handoffRows"];
+      } catch (e) {
+        dbg("handoff load failed", e);
+      }
+    }
     if (!skillsEnabled) return;
     if (st.synced) return;
     // Mark BEFORE the call (outage discipline): a down engine skips the
@@ -1217,7 +1296,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     // early-returns below: pi diffs sections per event, so a run that
     // skips the apply makes pi DROP the cumulative section.
     const applySection = (): void => {
-      const text = renderMemorySection(st.factLines, st.skillLines, st.storeTotal);
+      const text = renderMemorySection(st.factLines, st.skillLines, st.storeTotal, renderHandoffLines(st.handoffRows));
       if (text) event.systemPromptOptions.sections["tiberius"] = text;
     };
 
@@ -1444,8 +1523,23 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     }
   });
 
-  // --- session shutdown: kill in-flight engines -------------------------------
-  pi.on("session_shutdown", async () => {
+  // --- session shutdown: promote the checkpoint, then kill in-flight engines --
+  pi.on("session_shutdown", async (_event, ctx) => {
+    // Directory handoff (docs/handoff.md): the session's checkpoint becomes
+    // the directory's handoff — the next session in this directory starts
+    // oriented without the old session id. BEFORE the kill loop: the promote
+    // is an engine call. Best-effort with a short deadline (shutdown must
+    // not stall the host): a session without a checkpoint is a no-op (the
+    // scope's existing handoff survives), a down engine is skipped.
+    try {
+      const session = ctx ? sessionKey(ctx) : "";
+      if (session) {
+        const args = ["handoff", "promote", session];
+        const scope = ctx && typeof ctx.cwd === "string" && ctx.cwd ? ctx.cwd : "";
+        if (scope) args.push("--scope", scope);
+        await callEngine(engine, baseArgs, args, undefined, env, PROMOTE_TIMEOUT_MS);
+      }
+    } catch { /* shutdown must never fail */ }
     for (const child of activeChildren) killEngineTree(child);
     activeChildren.clear();
   });

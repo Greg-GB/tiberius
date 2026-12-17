@@ -47,16 +47,24 @@
  *   - tools: memory_search / memory_brief / memory_drift / memory_probe /
  *     memory_show / memory_entities / memory_related / memory_reason /
  *     memory_add / memory_add_batch / memory_feedback / memory_update /
- *     memory_remove / memory_list / memory_stats (same operation surface as
- *     the Hermes provider — see skills/tiberius-usage/SKILL.md), plus, with
- *     skillDirs: memory_skill_search (escape hatch past the per-turn top-k)
- *     and memory_skill_load (SKILL.md body for skills the built-in skill tool
+ *     memory_remove / memory_list / memory_stats / memory_checkpoint /
+ *     memory_handoff (same operation surface as the Hermes provider — see
+ *     skills/tiberius-usage/SKILL.md), plus, with skillDirs:
+ *     memory_skill_search (escape hatch past the per-turn top-k) and
+ *     memory_skill_load (SKILL.md body for skills the built-in skill tool
  *     does not index — verified 2026-10-27: it rejects unindexed ids)
  *   - context hook: by default, every new user message is searched and only
  *     not-yet-shown facts are injected into the system prompt (query-conditioned
  *     recall, matching the Hermes provider); injectPerTurn: false reverts to a
  *     one-shot push on the session's first model call — recall that does not
  *     depend on the agent remembering to call the tools
+ *   - directory handoff (docs/handoff.md): the first dispatch per session
+ *     loads the session directory's active handoff — the previous session's
+ *     structured state — and pushes it into the system prompt without being
+ *     asked; a checkpoint set through memory_checkpoint is promoted to the
+ *     directory's handoff when the turn completes (OpenCode has no
+ *     session-shutdown hook; the completed-turn event is the closest
+ *     surface, and promoting as soon as the turn ends also survives a crash)
  *   - skill catalog (skillDirs, docs/skill-retrieval.md §3): skills are stored
  *     as category-'skill' facts by skill-sync; the session-start block keeps
  *     proven workhorses (top-N by trust) visible, the per-turn block puts the
@@ -229,6 +237,19 @@ export function renderSkillBlock(rows: { content: string; tags?: string }[], hea
   return `${header}\n${rows
     .map((f) => `- ${skillIdOf(f)} — ${truncateText(skillDescription(f.content), SKILL_DESC_LIMIT)}`)
     .join("\n")}`;
+}
+
+// The directory-handoff block (docs/handoff.md): the previous session's
+// structured state, loaded on the session's first dispatch. Age is annotation
+// only — the decision was "age marker, no TTL": the reader sees how old the
+// handoff is and decides whether it still applies.
+export function renderHandoffBlock(
+  rows: { content: string; age_days?: number; stale?: boolean }[],
+): string {
+  const ages = rows.map((r) => (typeof r.age_days === "number" ? r.age_days : 0));
+  const oldest = Math.max(...ages); // the oldest row's age IS the handoff's age
+  const header = `Directory handoff from earlier work in this directory${oldest > 0 ? ` (${oldest}d old)` : ""} — verify before acting:`;
+  return `${header}\n${rows.map((r) => `- ${r.content}${ageMarker(r)}`).join("\n")}`;
 }
 
 // memory_brief output (docs/brief.md §2): the compact block, not JSON — the
@@ -425,6 +446,17 @@ export default Plugin.define({
     // pattern). On a session's first pass (fresh plugin / hot reload) the
     // whole history counts as the turn — bounded by the per-event dedupe.
     const dreamSeenMsgs = new Map<string, Set<string>>();
+    // Directory handoff (docs/handoff.md): sessions whose handoff block was
+    // already surfaced (one load per session — the first dispatch), and
+    // sessions that set a checkpoint through the tool since the last
+    // promotion — the completed-turn loop promotes those to the directory's
+    // handoff. OpenCode has no session-shutdown hook, so the completed-turn
+    // event is the closest surface; a hot reload loses both maps (a pending
+    // promotion is retried when the session next sets a checkpoint, and the
+    // block re-surfaces once per fresh plugin — bounded, and the store is
+    // the source of truth either way).
+    const handoffShown = new Set<string>();
+    const checkpointDirty = new Set<string>();
 
     // --- tools ---------------------------------------------------------------
     ctx.tool.transform((e) => {
@@ -669,12 +701,43 @@ export default Plugin.define({
       });
       e.add({
         name: "memory_checkpoint",
-        description: "Session handoff: one active checkpoint per session (task/decisions/next as short lines). op 'set' (default) replaces the session's checkpoint with 'facts' (1-8 lines); 'show' reads it; 'clear' deletes it. Set it at compaction or before ending a long task; the next session shows it instead of re-deriving state from prose (docs/checkpoint.md).",
+        description: "Session handoff: one active checkpoint per session (task/decisions/next as short lines). op 'set' (default) replaces the session's checkpoint with 'facts' (1-8 lines); 'show' reads it; 'clear' deletes it. Set it at compaction or before ending a long task; the next session shows it instead of re-deriving state from prose (docs/checkpoint.md). A checkpoint set here is promoted to the directory's handoff when the turn completes (docs/handoff.md).",
         input: { type: "object", properties: { op: { type: "string", description: "set (default) | show | clear" }, session: { type: "string", description: "Session id the checkpoint belongs to" }, facts: { type: "array", items: { type: "string" }, description: "Checkpoint lines for op 'set' (1-8, one line each)" } }, required: ["session"] },
-        execute: async (input: any) => {
+        execute: async (input: any, context: any) => {
           const op = input.op ?? "set";
           const args = ["checkpoint", op, String(input.session)];
           if (op === "set" && Array.isArray(input.facts)) args.push(...input.facts.map(String));
+          const r = await callEngine(engine, baseArgs, args, undefined, env);
+          // Mark AFTER a successful set (docs/handoff.md): the completed-turn
+          // loop promotes this session's checkpoint to the directory's
+          // handoff. The flag is keyed on the tool's session context — the
+          // session the tool ran in; the promote looks for the checkpoint
+          // rows under the same session id the model passed here, so a
+          // checkpoint written under a foreign id is not this session's to
+          // promote (the promote is a no-op for it).
+          if (op === "set" && !r?.error && context?.sessionID) checkpointDirty.add(context.sessionID);
+          return { content: JSON.stringify(r ?? {}) };
+        },
+      });
+      e.add({
+        name: "memory_handoff",
+        description: "Directory handoff: one active handoff per working directory (1-8 short lines) — the cross-session sibling of memory_checkpoint. op 'set' (default) replaces the directory's handoff with 'facts'; 'show' reads it; 'clear' deletes. scope defaults to the session's working directory. Write it before ending a session so the next session in the same directory starts oriented without the old session id (docs/handoff.md).",
+        input: { type: "object", properties: { op: { type: "string", description: "set (default) | show | clear" }, facts: { type: "array", items: { type: "string" }, description: "Handoff lines for op 'set' (1-8, one line each)" }, scope: { type: "string", description: "Directory the handoff belongs to (default: the session's working directory)" } } },
+        execute: async (input: any, context: any) => {
+          const op = input.op ?? "set";
+          const args = ["handoff", op];
+          if (op === "set" && Array.isArray(input.facts)) args.push(...input.facts.map(String));
+          // Scope defaults to the session's working directory (docs/handoff.md):
+          // resolved from the session record, NOT the server process cwd (the
+          // two differ whenever a session runs in a subdirectory).
+          let scope = typeof input.scope === "string" && input.scope ? input.scope : "";
+          if (!scope && context?.sessionID) {
+            try {
+              const sess = await ctx.session.get({ sessionID: context.sessionID });
+              scope = (sess as any)?.location?.directory ?? "";
+            } catch { /* no directory: the CLI's own cwd default applies */ }
+          }
+          if (scope) args.push("--scope", scope);
           const r = await callEngine(engine, baseArgs, args, undefined, env);
           return { content: JSON.stringify(r ?? {}) };
         },
@@ -759,6 +822,31 @@ export default Plugin.define({
         .pop();
       if (!lastUser) return;
       const query = lastUser.slice(0, 200);
+      // Directory handoff (docs/handoff.md): the FIRST dispatch per session
+      // loads the session directory's active handoff — the previous session's
+      // structured state — and pushes it into the system prompt without
+      // being asked. One engine call + one session lookup per session;
+      // outage discipline as elsewhere: mark before the calls (a down engine
+      // skips the rest of the session rather than re-delaying every model
+      // call), swallow everything. The block leads the system prompt:
+      // orientation before recall.
+      if (!handoffShown.has(event.sessionID)) {
+        handoffShown.add(event.sessionID);
+        try {
+          let directory = "";
+          try {
+            const sess = await ctx.session.get({ sessionID: event.sessionID });
+            directory = (sess as any)?.location?.directory ?? "";
+          } catch { /* no directory: the CLI's own cwd default applies */ }
+          const hoArgs = ["handoff", "show"];
+          if (directory) hoArgs.push("--scope", directory);
+          const r = await runEngine(engine, baseArgs, hoArgs, undefined, env);
+          const rows = (r?.results ?? []) as { content: string; age_days?: number; stale?: boolean }[];
+          if (rows.length) {
+            event.system.push({ type: "text", text: renderHandoffBlock(rows) });
+          }
+        } catch { /* memory must never break model dispatch */ }
+      }
       if (skillsEnabled) {
         // Skill catalog (docs/skill-retrieval.md §3). Same outage discipline
         // as the facts path: mark the session before the engine call (a down
@@ -992,6 +1080,27 @@ export default Plugin.define({
             // only what is new (after the checks: a message must still count
             // as this turn's while it is being assessed).
             for (const m of raw) if (typeof (m as any)?.id === "string") seenMsgs.add((m as any).id);
+          }
+          // 4) Handoff promotion (docs/handoff.md): a session that set a
+          //    checkpoint through memory_checkpoint since the last promotion
+          //    MOVES it to the directory's handoff when the turn completes.
+          //    OpenCode has no session-shutdown hook, so the completed-turn
+          //    event is the closest surface — and promoting as soon as the
+          //    turn ends also survives a crash. The dirty flag is cleared
+          //    only after a successful promote: a down engine retries on the
+          //    next completed turn (the promote is idempotent — a second run
+          //    finds no checkpoint rows and is a no-op that keeps the
+          //    handoff). Sessions without a pending checkpoint skip the
+          //    engine call entirely.
+          if (checkpointDirty.has(sessionID)) {
+            try {
+              const sess = await ctx.session.get({ sessionID });
+              const directory = (sess as any)?.location?.directory;
+              if (directory) {
+                const r = await runEngine(engine, baseArgs, ["handoff", "promote", sessionID, "--scope", directory], undefined, env);
+                if (!(r as any)?.error) checkpointDirty.delete(sessionID);
+              }
+            } catch { /* best-effort: retry on the next completed turn */ }
           }
         } catch { /* best-effort */ }
       }

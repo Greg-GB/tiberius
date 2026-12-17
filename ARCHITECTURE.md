@@ -246,7 +246,7 @@ user text into candidate facts — one match per category:
   directly. Normalizes a concrete own-profile db path back to the
   `$HERMES_HOME/...` placeholder so config stays portable.
 - Tools: `fact_store` (add/add_batch/search/probe/show/entities/related/reason/contradict/update/
-  remove/supersede/merge/hygiene/list/stats/checkpoint — the full surface) and `fact_feedback` (single `fact_id` or
+  remove/supersede/merge/hygiene/list/stats/checkpoint/handoff — the full surface) and `fact_feedback` (single `fact_id` or
   batch `fact_ids`). `handle_tool_call`
   converts `KeyError` → 'missing argument' errors and any exception into
   `tool_error` (the agent sees a structured error, never a crash).
@@ -254,7 +254,7 @@ user text into candidate facts — one match per category:
 **CLI (`cli.py`).** The subprocess surface. DB resolution: `--db` >
 `$TIBERIUS_DB` > `~/.tiberius/memory.db`. Commands: search/brief/drift/probe/
 show/entities/related/reason/contradict/add/add-batch/feedback/remove/update/
-supersede/merge/list/stats/checkpoint/extract/hygiene/reextract/skill-sync/dream (the
+supersede/merge/list/stats/checkpoint/handoff/extract/hygiene/reextract/skill-sync/dream (the
 `dream` group: mark/list/done/prune/target — the mark queue lives in its own
 file, `--dream-db` > `$TIBERIUS_DREAM_DB` > `$HERMES_HOME/dream.db`,
 `docs/dreaming.md` — plus `share export/import`, the agent-to-agent bundle

@@ -31,6 +31,7 @@ import tiberiusPi, {
   messageText,
   renderBrief,
   renderDrift,
+  renderHandoffLines,
   renderMemorySection,
   ageMarker,
   renderSkillBlock,
@@ -406,7 +407,7 @@ test("options unset: no skill surface, no section for an empty store, no stray c
   const { pi, cleanup } = wire();
   try {
     // No skill tools.
-    assert.equal(pi.tools.length, 18);
+    assert.equal(pi.tools.length, 19);
     assert.ok(!pi.tools.some((t: any) => t.name === "memory_skill_search"));
     assert.ok(!pi.tools.some((t: any) => t.name === "memory_skill_load"));
 
@@ -414,9 +415,10 @@ test("options unset: no skill surface, no section for an empty store, no stray c
     const res = await fire(pi, "resources_discover", { type: "resources_discover", cwd: tmp, reason: "startup" }, makeCtx());
     assert.equal(res, undefined);
 
-    // session_start makes no engine calls.
+    // session_start loads the directory handoff (docs/handoff.md): one
+    // engine call even with no skill surface.
     await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
-    assert.equal(calls().length, 0);
+    assert.deepEqual(calls("handoff"), [["handoff", "show", "--scope", tmp]]);
 
     // A user run against an empty store sets no section (the search runs,
     // finds nothing, and the section stays unset).
@@ -427,7 +429,7 @@ test("options unset: no skill surface, no section for an empty store, no stray c
 
     // A settled pass with no entries makes no calls.
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([]));
-    assert.equal(calls().length, 2); // the search + the first-run cold-store stats probe
+    assert.equal(calls().length, 3); // the handoff load + the search + the first-run cold-store stats probe
   } finally {
     cleanup();
   }
@@ -439,7 +441,7 @@ test("per-run injection: cumulative section, per-query dedupe, one-shot off", as
   const { pi, cleanup } = wire();
   try {
     await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
-    assert.equal(calls().length, 0); // no skills → no session-start calls
+    assert.equal(calls().length, 1); // the directory-handoff load (no skills → no other session-start calls)
 
     // Run 1: fresh query → search + first section.
     let ev = userRunEvent("memory preferences concise");
@@ -551,12 +553,112 @@ test("memory_checkpoint: session defaults to the current session", async () => {
   }
 });
 
+// --- directory handoff (docs/handoff.md) ---------------------------------------
+
+test("renderHandoffLines: age header + rows, empty when no rows", () => {
+  assert.deepEqual(renderHandoffLines(null), []);
+  assert.deepEqual(renderHandoffLines([]), []);
+  const lines = renderHandoffLines([
+    { content: "task: ship the AcmeWidget", age_days: 2 },
+    { content: "next: write tests", age_days: 0, stale: true },
+  ]);
+  // The oldest row's age IS the handoff's age; per-row stale markers ride along.
+  assert.equal(lines[0], "Directory handoff from earlier work in this directory (2d old) — verify before acting:");
+  assert.equal(lines[1], "- task: ship the AcmeWidget");
+  assert.equal(lines[2], "- next: write tests ⚠stale 0d");
+  // A same-day handoff carries no age phrase.
+  const fresh = renderHandoffLines([{ content: "task: x", age_days: 0 }]);
+  assert.equal(fresh[0], "Directory handoff from earlier work in this directory — verify before acting:");
+});
+
+test("renderMemorySection: the handoff block leads the section", () => {
+  const text = renderMemorySection(["- [1] a fact"], [], null, ["Directory handoff from earlier work in this directory:", "- task: x"]);
+  assert.match(text, /^Directory handoff/);
+  assert.ok(text.indexOf("Directory handoff") < text.indexOf("- [1] a fact"));
+  // Without handoff lines the section is unchanged.
+  assert.equal(renderMemorySection([], []), "");
+});
+
+test("handoff: session_start loads the directory handoff and the first run surfaces it", async () => {
+  process.env.TIBERIUS_FAKE_HANDOFF = "task: ship the AcmeWidget\nnext: write tests";
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+    assert.deepEqual(calls("handoff"), [["handoff", "show", "--scope", tmp]]);
+
+    // The first user run surfaces the handoff at the TOP of the section —
+    // without being asked (the task's close evidence, at unit level).
+    const ev = userRunEvent("what was I doing");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    const section = ev.systemPromptOptions.sections.tiberius;
+    assert.match(section, /^Directory handoff from earlier work in this directory \(2d old\) — verify before acting:/);
+    assert.match(section, /- task: ship the AcmeWidget/);
+    assert.match(section, /- next: write tests/);
+    // The block leads: it comes before any recalled fact lines.
+    assert.ok(section.indexOf("- task: ship the AcmeWidget") < (section.indexOf("- [1001]") === -1 ? Infinity : section.indexOf("- [1001]")));
+
+    // Later runs keep the block (the section is re-rendered cumulative).
+    const ev2 = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev2, makeCtx());
+    assert.match(ev2.systemPromptOptions.sections.tiberius, /- task: ship the AcmeWidget/);
+    // The load ran exactly once for the session.
+    assert.equal(calls("handoff").length, 1);
+  } finally {
+    delete process.env.TIBERIUS_FAKE_HANDOFF;
+    cleanup();
+  }
+});
+
+test("handoff: a down engine skips the load — session start survives, no block", async () => {
+  process.env.TIBERIUS_FAKE_HANDOFF = "task: ship the AcmeWidget";
+  process.env.TIBERIUS_FAKE_FAIL = "handoff";
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+    const ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /Directory handoff/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/); // the rest of the section works
+  } finally {
+    delete process.env.TIBERIUS_FAKE_HANDOFF;
+    delete process.env.TIBERIUS_FAKE_FAIL;
+    cleanup();
+  }
+});
+
+test("memory_handoff: ops argv, scope defaults to the session cwd", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    const tool = pi.tools.find((t: any) => t.name === "memory_handoff");
+    const r = await tool.execute("call1", { op: "set", facts: ["task: ship it", "next: test it"] }, undefined, undefined, makeCtx());
+    assert.equal(r.isError, false);
+    assert.deepEqual(calls("handoff").at(-1), ["handoff", "set", "task: ship it", "next: test it", "--scope", tmp]);
+    // An explicit scope wins over the session cwd.
+    await tool.execute("call2", { op: "show", scope: "/somewhere/else" }, undefined, undefined, makeCtx());
+    assert.deepEqual(calls("handoff").at(-1), ["handoff", "show", "--scope", "/somewhere/else"]);
+    await tool.execute("call3", { op: "clear" }, undefined, undefined, makeCtx());
+    assert.deepEqual(calls("handoff").at(-1), ["handoff", "clear", "--scope", tmp]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("session_shutdown: promotes the session's checkpoint to the directory handoff", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_shutdown", { type: "session_shutdown", reason: "quit" }, makeCtx("sess-7"));
+    assert.deepEqual(calls("handoff"), [["handoff", "promote", "sess-7", "--scope", tmp]]);
+  } finally {
+    cleanup();
+  }
+});
+
 // --- wiring: skill catalog ------------------------------------------------------
 
-test("skillDirs: 20 tools, native indexing, sync + floor at session start", async () => {
+test("skillDirs: 21 tools, native indexing, sync + floor at session start", async () => {
   const { pi, cleanup } = wire({ skillDirs: [SKILLS_DIR], skillsFloor: 2, skillsTop: 3 });
   try {
-    assert.equal(pi.tools.length, 20);
+    assert.equal(pi.tools.length, 21);
     assert.ok(pi.tools.some((t: any) => t.name === "memory_skill_search"));
     assert.ok(pi.tools.some((t: any) => t.name === "memory_skill_load"));
 

@@ -8,7 +8,7 @@ syntax in [cli.md](cli.md).
 
 ## The agent tools
 
-OpenCode and Pi each expose the same eighteen `memory_*` tools; the Hermes
+OpenCode and Pi each expose the same nineteen `memory_*` tools; the Hermes
 provider exposes the same operations as `fact_store` actions (the names in
 parentheses) plus a `fact_feedback` tool:
 
@@ -32,6 +32,7 @@ parentheses) plus a `fact_feedback` tool:
 | `memory_list` | `list` | Browse facts by trust / retrieval / recency / staleness, with `--since` and category / origin filters. |
 | `memory_stats` | `stats` | Store orientation: totals, category mix, trust buckets, stale count, pool telemetry ([design](stats.md)). |
 | `memory_checkpoint` | `checkpoint` | Session handoff: one active checkpoint per session (set / show / clear) ([design](checkpoint.md)). |
+| `memory_handoff` | `handoff` | Directory handoff: one active handoff per working directory, found without the old session id (set / show / clear / promote) ([design](handoff.md)). |
 | — | `skill_sync` | `skill-sync` — upserts the skill catalog; run at session start when skill dirs are configured (not an agent tool). |
 
 Recall rows carry the **staleness annotation** (`age_days`, and `stale` past
