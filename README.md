@@ -110,6 +110,7 @@ Full list, feature by feature: [docs/upstream-changes.md](docs/upstream-changes.
 | Write (add / batch / update / remove / supersede / merge) | ✓ | ✓ | ✓ | ✓ |
 | Browse + train (list / stats / feedback) | ✓ | ✓ | ✓ | ✓ |
 | Session handoff (checkpoint) | ✓ | ✓ | ✓ | ✓ |
+| Directory handoff (cross-session, auto-surfaced) | ✓ | ✓ auto | ✓ auto | ✓ |
 | Context injection + session-end extraction | ✓ | ✓ | ✓ | via `extract` |
 | Skill catalog (opt-in) | ✓ | ✓ | ✓ + native discovery | via `skill-sync` |
 | Dream marks (opt-in) | via CLI | ✓ auto | ✓ auto | ✓ |
@@ -251,6 +252,7 @@ rationale, and the gates.
 | Doc | Topic |
 |-----|-------|
 | [checkpoint](docs/checkpoint.md) | session handoff lines |
+| [handoff](docs/handoff.md) | directory handoff (cross-session, auto-surfaced) |
 | [merge](docs/merge.md) · [supersede](docs/supersede.md) · [batch](docs/batch.md) | atomic fold, replacement, bulk write |
 | [hygiene](docs/hygiene.md) | the store health report |
 | [reextract](docs/reextract.md) | entity-link repair |

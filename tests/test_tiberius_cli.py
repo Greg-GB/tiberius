@@ -437,6 +437,46 @@ def test_cli_checkpoint_bounds_error(tmp_path, capsys):
     assert _run(capsys, "--db", db, "checkpoint", "show", "s1")["count"] == 0
 
 
+def test_cli_handoff_roundtrip_and_default_scope(tmp_path, capsys, monkeypatch):
+    """docs/handoff.md via the CLI: set (replace semantics) -> show -> promote
+    from a checkpoint -> clear. The scope defaults to the resolved working
+    directory — a bare call means 'here' — and --scope overrides it."""
+    db = str(tmp_path / "m.db")
+    monkeypatch.chdir(tmp_path)
+    here = str(tmp_path.resolve())
+    out = _run(capsys, "--db", db, "handoff", "set", "task: ship the AcmeWidget", "next: write tests")
+    assert out["scope"] == here  # default scope = cwd, resolved
+    assert out["replaced"] == 0
+    assert out["added"] == 2
+    out = _run(capsys, "--db", db, "handoff", "show")
+    assert out["count"] == 2
+    assert {r["content"] for r in out["results"]} == {"task: ship the AcmeWidget", "next: write tests"}
+    assert all(r["category"] == "handoff" for r in out["results"])
+    out = _run(capsys, "--db", db, "handoff", "set", "--scope", str(tmp_path / "other"), "task: other scope")
+    assert out["scope"] == str((tmp_path / "other").resolve())  # scopes are realpath-normalized
+    # An unknown scope shows empty, not an error.
+    assert _run(capsys, "--db", db, "handoff", "show", "--scope", str(tmp_path / "nope"))["count"] == 0
+    # promote: the cwd's checkpoint becomes the cwd's handoff (replace).
+    _run(capsys, "--db", db, "checkpoint", "set", "s1", "task: promoted line")
+    out = _run(capsys, "--db", db, "handoff", "promote", "s1")
+    assert out == {"session": "s1", "scope": here, "promoted": 1, "replaced": 2}
+    out = _run(capsys, "--db", db, "handoff", "show")
+    assert [r["content"] for r in out["results"]] == ["task: promoted line"]
+    assert _run(capsys, "--db", db, "handoff", "clear")["cleared"] == 1
+    assert _run(capsys, "--db", db, "handoff", "show")["count"] == 0
+
+
+def test_cli_handoff_bounds_error(tmp_path, capsys):
+    """More than 8 lines is a handoff-size violation: JSON error, exit 1, no
+    partial write."""
+    db = str(tmp_path / "m.db")
+    rc = cli.main(["--db", db, "handoff", "set"] + [f"line {i}" for i in range(9)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert "1-8" in out["error"]
+    assert _run(capsys, "--db", db, "handoff", "show")["count"] == 0
+
+
 def test_cli_supersede_roundtrip_and_list_flag(tmp_path, capsys):
     """docs/supersede.md via the CLI: supersede replaces a fact, the old row
     is hidden from list by default, --include-superseded shows it, show still

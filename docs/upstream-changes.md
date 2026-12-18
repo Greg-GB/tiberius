@@ -21,7 +21,8 @@ The original repo is archived; the upstream project continues at
   (search / probe / show / entities / drift / related / reason) and the
   same write surface (`add`, `add_batch`, `update`, `remove`, `supersede`,
   `merge`, `list`, `stats`, `feedback`) plus session handoff (`checkpoint`,
-  `docs/checkpoint.md`). The store-maintenance scans (`hygiene`,
+  `docs/checkpoint.md`) and directory handoff (`handoff`, `docs/handoff.md`).
+  The store-maintenance scans (`hygiene`,
   `contradict`) and the entity-link repair (`reextract`,
   `docs/reextract.md`) are CLI + Hermes-provider surfaces — OpenCode deliberately
   has no per-session maintenance tools. Recall rows carry the staleness

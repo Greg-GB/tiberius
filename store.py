@@ -527,6 +527,86 @@ class MemoryStore:
         res["replaced"] = replaced
         return res
 
+    # --- Directory-scoped handoffs (docs/handoff.md) ---------------------------
+    # The cross-session sibling of the checkpoint above: one active handoff per
+    # SCOPE (the working directory, resolved by the caller — the CLI defaults to
+    # realpath(cwd)), tagged "handoff:<scope>". A new session finds the previous
+    # session's handoff by directory, without knowing the old session id.
+
+    def set_handoff(self, scope: str, facts: list[str], origin: str | None = None) -> dict:
+        """Replace the scope's active handoff: delete that scope's existing
+        handoff facts, then batch-add the new ones as category "handoff" tagged
+        "handoff:<scope>". One active handoff per scope — the latest set is the
+        whole story (docs/handoff.md). Same 1-8 line bound and comma rule as
+        set_checkpoint. origin stamps the new rows (docs/provenance.md).
+        Returns the add_facts result plus {scope, replaced}."""
+        if not 1 <= len(facts) <= 8:
+            raise ValueError("handoff set takes 1-8 facts — a handoff, not a backup")
+        if "," in scope:
+            # Same rule as set_checkpoint: a comma in the scope would make the
+            # tag "handoff:a,b" indistinguishable from two tags — the exact-match
+            # lookup then crosses scopes.
+            raise ValueError("handoff scopes must not contain a comma (tags are comma-separated)")
+        scope = scope.strip()
+        tag = f"handoff:{scope}"
+        replaced = self.delete_by_tag(tag)
+        res = self.add_facts([{"content": f, "category": "handoff", "tags": tag} for f in facts], origin=origin)
+        res["scope"] = scope
+        res["replaced"] = replaced
+        return res
+
+    def promote_checkpoint(self, session: str, scope: str) -> dict:
+        """Promote a session's checkpoint to the scope's handoff: MOVE (retag)
+        the session's checkpoint rows to category "handoff" tagged
+        "handoff:<scope>", then delete the scope's other handoff rows.
+
+        Move, not copy: add_facts dedupes on UNIQUE(content) and returns the
+        existing row untouched — a copied line identical to its checkpoint row
+        would come back as a 'duplicate' and never carry the handoff tag, so
+        the handoff would silently miss it. Moving keeps content, entities,
+        vectors, origin, and timestamps: the handoff's age IS the checkpoint's
+        age (docs/handoff.md).
+
+        Order is the safety: retag FIRST, then delete the scope's other handoff
+        rows excluding the moved ones — a double promote (shutdown firing twice)
+        finds no checkpoint rows on the second call and is a no-op that keeps
+        the handoff. A session with no checkpoint is likewise a no-op (the
+        previous handoff survives). Returns {session, scope, promoted, replaced}."""
+        if "," in session:
+            raise ValueError("checkpoint session ids must not contain a comma (tags are comma-separated)")
+        if "," in scope:
+            raise ValueError("handoff scopes must not contain a comma (tags are comma-separated)")
+        session = session.strip()
+        scope = scope.strip()
+        with self._lock:
+            clause, params = _tag_match(f"checkpoint:{session}")
+            ids = [r["fact_id"] for r in self._conn.execute(
+                f"SELECT fact_id FROM facts WHERE {clause}", params).fetchall()]
+            if not ids:
+                # Nothing to promote: a pure no-op — the scope's existing handoff
+                # (an earlier promote's moved rows or an explicit handoff set)
+                # is untouched. This is what makes a double shutdown safe.
+                return {"session": session, "scope": scope, "promoted": 0, "replaced": 0}
+            holders = ",".join("?" * len(ids))
+            self._write(f"UPDATE facts SET category = 'handoff', tags = ? WHERE fact_id IN ({holders})",
+                        [f"handoff:{scope}", *ids])
+            promoted = len(ids)
+            # The scope's previous handoff rows (an earlier promote's moved rows
+            # or an explicit handoff set) — everything except the rows just
+            # retagged. Entity links go with them, same as delete_by_tag.
+            hclause, hparams = _tag_match(f"handoff:{scope}")
+            holders = ",".join("?" * len(ids))
+            old = [r["fact_id"] for r in self._conn.execute(
+                f"SELECT fact_id FROM facts WHERE {hclause} AND fact_id NOT IN ({holders})",
+                [*hparams, *ids]).fetchall()]
+            for fid in old:
+                self._conn.execute("DELETE FROM fact_entities WHERE fact_id = ?", (fid,))
+            replaced = len(old)
+            if old:
+                holders = ",".join("?" * len(old))
+                self._write(f"DELETE FROM facts WHERE fact_id IN ({holders})", old)
+        return {"session": session, "scope": scope, "promoted": promoted, "replaced": replaced}
+
     def supersede(self, fact_id: int, content: str, category: str | None = None,
                   tags: str | None = None, origin: str | None = None) -> dict:
         """Replace a fact: insert a replacement (normal add semantics — entities

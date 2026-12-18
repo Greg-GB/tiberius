@@ -12,7 +12,7 @@ The verb groups, at a glance (full syntax below):
 | Write | `add` `add-batch` `update` `remove` `supersede` `merge` | [merge](merge.md), [supersede](supersede.md), [batch](batch.md) |
 | Browse + train | `list` `stats` `feedback` | [stats](stats.md) |
 | Maintenance | `hygiene` `contradict` `reextract` | [hygiene](hygiene.md), [reextract](reextract.md) |
-| Handoff | `checkpoint` | [checkpoint](checkpoint.md) |
+| Handoff | `checkpoint` `handoff` | [checkpoint](checkpoint.md), [handoff](handoff.md) |
 | Skills | `skill-sync` | [skill-retrieval](skill-retrieval.md) |
 | Extraction | `extract` | — |
 | Dreaming | `dream` (`mark` `list` `done` `prune` `target` `share`) | [dreaming](dreaming.md), [dream-share](dream-share.md) |
@@ -45,6 +45,10 @@ python3 -m tiberius.cli --db PATH stats
 python3 -m tiberius.cli --db PATH checkpoint set <session> "task: …" ["decision: …" ...]
 python3 -m tiberius.cli --db PATH checkpoint show <session>
 python3 -m tiberius.cli --db PATH checkpoint clear <session>
+python3 -m tiberius.cli --db PATH handoff set [--scope DIR] "task: …" ["next: …" ...]   # default scope = cwd
+python3 -m tiberius.cli --db PATH handoff show [--scope DIR]
+python3 -m tiberius.cli --db PATH handoff clear [--scope DIR]
+python3 -m tiberius.cli --db PATH handoff promote <session> [--scope DIR]   # move a session's checkpoint into the directory's handoff
 python3 -m tiberius.cli --db PATH skill-sync --dir DIR [--dir DIR ...] [--prune]
 echo '[{"role":"user","content":"..."}]' | python3 -m tiberius.cli --db PATH extract
 python3 -m tiberius.cli dream mark --source hermes --session ID --event TYPE --turn TID --summary "..." --evidence "..." [--fact-ids 1,2]

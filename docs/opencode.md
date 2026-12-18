@@ -6,7 +6,7 @@ process, and nothing crosses the network. **Runtime-verified against live
 OpenCode 2.0.28** (2026-10-26; `memory_brief` 2026-10-29;
 `memory_drift` / `memory_show` / `memory_entities` 2026-10-30;
 `memory_search` / `memory_brief` `since` windows 2026-10-30): the
-tool set of the time (thirteen, now eighteen), context injection, and
+tool set of the time (thirteen, now nineteen), context injection, and
 session-end extraction were observed working end-to-end; the
 verified payload shapes are documented in
 [`ARCHITECTURE.md`](../ARCHITECTURE.md). Back to the [README](../README.md).
@@ -76,11 +76,12 @@ restart.
 
 ## What the agent gets
 
-- **Eighteen tools**: `memory_search` / `memory_brief` / `memory_drift` /
+- **Nineteen tools**: `memory_search` / `memory_brief` / `memory_drift` /
   `memory_probe` / `memory_show` / `memory_entities` / `memory_related` /
   `memory_reason` / `memory_add` / `memory_add_batch` /
   `memory_feedback` / `memory_update` / `memory_remove` / `memory_list` /
-  `memory_stats` / `memory_checkpoint` / `memory_supersede` / `memory_merge`
+  `memory_stats` / `memory_checkpoint` / `memory_handoff` / `memory_supersede` /
+  `memory_merge`
   — the same operation surface as the Pi extension and the Hermes provider;
   [`tools.md`](tools.md) is the canonical per-tool reference (what each
   action does, which surfaces exist per harness, the maintenance and
@@ -98,6 +99,14 @@ restart.
   provider's per-turn prefetch. Set `injectPerTurn: false` for the one-shot
   variant: the top `injectTop` facts for the session's first message, then
   the tools.
+- **Directory handoff** ([design](handoff.md)): the session directory's active
+  handoff — the previous session's structured state — is loaded on the session's
+  first dispatch and pushed into the system prompt ahead of the recall block, so
+  a new session in a directory starts oriented without being asked. A checkpoint
+  set through `memory_checkpoint` is promoted to the directory's handoff when the
+  turn completes (OpenCode has no session-shutdown hook; the completed-turn event
+  is the closest surface, and promoting as soon as the turn ends also survives a
+  crash).
 - **Session-end extraction**: when an execution succeeds (or is interrupted),
   statements like "I prefer X" / "the project uses Y" are regex-extracted from
   the user's messages. Idempotent — facts dedupe on exact content, so

@@ -82,11 +82,12 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
 
 ## What the agent gets
 
-- **Eighteen tools**: `memory_search` / `memory_brief` / `memory_drift` /
+- **Nineteen tools**: `memory_search` / `memory_brief` / `memory_drift` /
   `memory_probe` / `memory_show` / `memory_entities` / `memory_related` /
   `memory_reason` / `memory_add` / `memory_add_batch` /
   `memory_feedback` / `memory_update` / `memory_remove` / `memory_list` /
-  `memory_stats` / `memory_checkpoint` / `memory_supersede` / `memory_merge`
+  `memory_stats` / `memory_checkpoint` / `memory_handoff` / `memory_supersede` /
+  `memory_merge`
   — the same operation surface as the OpenCode plugin and the Hermes provider;
   [`tools.md`](tools.md) is the canonical per-tool reference. Writes are
   stamped `--origin pi` for provenance (`docs/provenance.md`).
@@ -107,6 +108,13 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
   `injectSessionCap` fact lines per session, and on the first run a store with
   fewer than 10 facts gets a "Store is new" bootstrap note, so an empty search
   reads as "nothing stored yet" rather than "nothing relevant".
+- **Directory handoff** ([design](handoff.md)): the working directory's active
+  handoff — the previous session's structured state — is loaded at `session_start`
+  and rendered at the top of the `tiberius` section, so a new session in a
+  directory starts oriented without being asked. At `session_shutdown` the
+  session's checkpoint is promoted to the directory's handoff (best-effort,
+  before the engine children are killed), so the next session is oriented even
+  if the agent never called `memory_handoff` directly.
 - **Settle extraction**: when the agent settles (pi's final-idle signal),
   statements like "I prefer X" / "the project uses Y" are regex-extracted from
   the new user messages. Idempotent — facts dedupe on exact content, so

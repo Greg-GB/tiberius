@@ -1,6 +1,6 @@
 ---
 name: tiberius-usage
-description: "Use when local memory tools are available (search / brief / drift / probe / show / entities / related / reason / add / add_batch / feedback / update / remove / supersede / merge / hygiene / reextract / list / stats / checkpoint). Recall before answering questions that may already be known; store only durable facts; rate recall quality after use; checkpoint session state at compaction."
+description: "Use when local memory tools are available (search / brief / drift / probe / show / entities / related / reason / add / add_batch / feedback / update / remove / supersede / merge / hygiene / reextract / list / stats / checkpoint / handoff). Recall before answering questions that may already be known; store only durable facts; rate recall quality after use; checkpoint session state at compaction; a directory handoff orients the next session in the same directory without the old session id."
 ---
 
 # Using Tiberius memory effectively
@@ -141,6 +141,16 @@ projects, and tools. Nothing leaves the machine.
   of re-deriving state from prose. One active checkpoint per session: `set`
   replaces, `clear` deletes. Checkpoint facts are session state — `brief`
   never injects them into a pack.
+- **Directory handoff — orient the next session in this directory.** A
+  checkpoint is keyed on a session id that dies with the session; a `handoff`
+  is keyed on the **working directory**, so the next session here finds the
+  previous one's state without the old id. On OpenCode / Pi a tool-set
+  checkpoint is promoted to the directory's handoff automatically at session
+  end, and the handoff is **surfaced unprompted** at the top of the memory
+  block — verify it still applies (it carries an age marker, no TTL) before
+  acting. Set one directly with `handoff set` when there is no checkpoint;
+  `handoff show` / `clear` read / delete it. Like checkpoints, handoff facts
+  are session state — `brief` never injects them.
 - **Episodic decisions — store the decision log.** When a decision is made
   (chose X over Y, with a reason), `add` it with category `episodic` and the
   content shape `YYYY-MM-DD: <decision> — <alternatives> — <reason>` — one

@@ -7,10 +7,13 @@ setup` lists.
 
 The agent surface — the `fact_store` actions (`add`, `search`, `probe`,
 `show`, `entities`, `related`, `reason`, `brief`, `drift`, `contradict`,
-`update`, `remove`, `list`, `stats`, `checkpoint`, `supersede`, `merge`,
-`hygiene`, `add_batch`), the `fact_feedback` tool, per-turn prefetch, and
-session-end extraction — is the same operation surface as the other adapters;
-[`tools.md`](tools.md) is the canonical reference.
+`update`, `remove`, `list`, `stats`, `checkpoint`, `handoff`, `supersede`,
+`merge`, `hygiene`, `add_batch`), the `fact_feedback` tool, per-turn prefetch,
+and session-end extraction — is the same operation surface as the other
+adapters; [`tools.md`](tools.md) is the canonical reference. (Handoff is manual
+on Hermes — `handoff set`/`show`/`clear`; the auto-surfacing and checkpoint
+promotion live in the OpenCode and Pi adapters, which own the session
+lifecycle.)
 
 ## Install
 
