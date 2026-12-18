@@ -150,7 +150,7 @@ Full setup, options, uninstall: [docs/opencode.md](docs/opencode.md).
 ### Pi (native extension)
 
 ```bash
-pi install git:github.com/Greg-GB/tiberius@v0.12.1   # pi ≥ 1.7, one command
+pi install git:github.com/Greg-GB/tiberius@v0.13.0   # pi ≥ 1.7, one command
 ```
 
 Full setup (incl. the manual clone path), options, uninstall:

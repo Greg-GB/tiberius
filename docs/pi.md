@@ -5,7 +5,9 @@ operation shells out to the Python CLI in a local subprocess — the core never 
 inside the node process, and nothing crosses the network. **Runtime-verified against
 live pi 1.7.0**: tool registration, per-run section injection, and extraction were
 observed working end-to-end (the model quoted back the injected `tiberius` section
-verbatim, sourced from a real CLI search over a real store).
+verbatim, sourced from a real CLI search over a real store). Directory handoff
+surfacing + checkpoint promotion (2026-12-17) are unit-verified only — no pi host
+was available for live verification.
 
 ## Install
 

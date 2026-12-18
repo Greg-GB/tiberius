@@ -71,7 +71,7 @@ Surfaces: `provider.py` (action), `cli.py` (`merge <from> <into>`),
   enum + `from_fact_id`/`into_fact_id` params, a roundtrip through
   `handle_tool_call`, and the error paths.
 - OpenCode: `memory_merge` argv pin (`merge <from> <into>`) + tool-count
-  pins (18 base, 20 with skill dirs).
+  pins (19 base, 21 with skill dirs).
 
 ## Implementation notes
 
