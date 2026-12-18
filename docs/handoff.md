@@ -1,6 +1,6 @@
 # Directory handoff (cross-session orientation)
 
-Status: **unreleased** — one standalone doc per branch (no roadmap index).
+Status: **shipped** — v0.13.0 (2026-12-18). One standalone doc per branch (no roadmap index).
 
 ## Problem
 

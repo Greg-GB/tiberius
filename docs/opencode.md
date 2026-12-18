@@ -5,7 +5,8 @@ to the Python CLI in a local subprocess — the core never runs inside the node
 process, and nothing crosses the network. **Runtime-verified against live
 OpenCode 2.0.28** (2026-10-26; `memory_brief` 2026-10-29;
 `memory_drift` / `memory_show` / `memory_entities` 2026-10-30;
-`memory_search` / `memory_brief` `since` windows 2026-10-30): the
+`memory_search` / `memory_brief` `since` windows 2026-10-30; directory
+handoff surfacing, OpenCode 2.5.1, 2026-12-17): the
 tool set of the time (thirteen, now nineteen), context injection, and
 session-end extraction were observed working end-to-end; the
 verified payload shapes are documented in

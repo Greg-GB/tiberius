@@ -342,7 +342,13 @@ the untested assumptions):
   `docs/supersede.md`) likewise — unit-verified as the CLI subcommand, the
   plugin tool, and the provider's `fact_store(action='supersede')`
   (2026-11-01); `memory_merge` (atomic fact folding, `docs/merge.md`)
-  likewise — unit-verified the same way (2026-11-01).
+  likewise — unit-verified the same way (2026-11-01); `memory_handoff`
+  (directory handoff, `docs/handoff.md`) likewise — unit-verified as the
+  CLI subcommand, the plugin tool, and the provider's
+  `fact_store(action='handoff')`; runtime-verified against live OpenCode
+  2.5.1 (2026-12-17): a fresh session in a handoff-set directory surfaced
+  it unprompted (the session record shows zero tool calls), and the
+  provider action was verified in a Hermes environment (2026-12-18).
 - `context` hook: searches the last user message text and pushes top facts
   into the system prompt. Default: per-turn — every **new** user message is
   searched (per-session `lastSearched` — later model calls in the same turn
@@ -402,9 +408,11 @@ out to `cli.py` (the core never runs inside the node process).
 **Runtime-verified against live pi 1.7.0 (2026-11-30)** — tool registration,
 per-run section injection (the model quoted back the injected `tiberius`
 section verbatim, sourced from a real CLI search over a real store), and
-graceful degradation with a missing engine observed end-to-end.
+graceful degradation with a missing engine observed end-to-end. Directory
+handoff surfacing + checkpoint promotion (2026-12-17) are unit-verified
+only — no pi host was available for live verification.
 
-The same operation surface as the OpenCode plugin (18 tools, `--origin pi`
+The same operation surface as the OpenCode plugin (19 tools, `--origin pi`
 on writes), plus: skill catalog (same `skillDirs`/`skillsTop`/`skillsFloor`
 semantics), and two pi-specific integrations:
 
