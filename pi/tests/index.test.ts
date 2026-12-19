@@ -21,9 +21,11 @@ import { test } from "node:test";
 import tiberiusPi, {
   SKILL_BODY_MAX,
   activeChildren,
+  applyFactChange,
   callEngine,
   correctionCue,
   createTiberiusPi,
+  factIdOfLine,
   failedToolEntries,
   freshInjectionFacts,
   freshUserEntries,
@@ -531,6 +533,152 @@ test("per-run injection: mature store gets no cold note", async () => {
     const ev = userRunEvent("memory preferences concise");
     await fire(pi, "before_agent_start", ev, makeCtx());
     assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /Store is new/);
+  } finally {
+    cleanup();
+  }
+});
+
+// --- wiring: memory writes retract/replace the injected section line (LIA-1100)
+//
+// The section used to be append-only per session: a memory_update /
+// supersede / remove of an already-injected fact left the stale line in the
+// section for the rest of the session, so the model kept being sent the old
+// content. The write tools now churn the line in place; pi re-renders the
+// section from factLines on the next before_agent_start and diffs it into a
+// patch message, so the correction reaches the model on the next run without
+// disturbing the cached prefix of the unchanged lines.
+
+test("factIdOfLine + applyFactChange: replace and retract section lines", () => {
+  // factIdOfLine parses the injector's `- [<id>] ` prefix; the handoff/skill/
+  // header lines are not fact lines (undefined).
+  assert.equal(factIdOfLine("- [1001] user prefers concise answers"), 1001);
+  assert.equal(factIdOfLine("- [42] some content \u26a0stale 5d"), 42);
+  assert.equal(factIdOfLine("- alpha — a skill line"), undefined);
+  assert.equal(factIdOfLine("- task: ship the AcmeWidget"), undefined);
+  assert.equal(factIdOfLine("Stored memory (facts relevant this session):"), undefined);
+  // Content that itself contains `- [123] ` later in the line does not shadow
+  // the line's own id (the prefix is anchored at the start).
+  assert.equal(factIdOfLine("- [7] see - [999] for details"), 7);
+
+  const lines = ["- [1001] old content", "- [1002] other content"];
+  // Replace in place (memory_update): the line keeps its position, new content.
+  assert.equal(applyFactChange(lines, 1001, "new content"), true);
+  assert.deepEqual(lines, ["- [1001] new content", "- [1002] other content"]);
+  // Retract (remove/supersede/merge-from): the line is removed.
+  assert.equal(applyFactChange(lines, 1002), true);
+  assert.deepEqual(lines, ["- [1001] new content"]);
+  // A miss (the fact was never injected) is a no-op returning false.
+  assert.equal(applyFactChange(lines, 9999, "x"), false);
+  assert.equal(applyFactChange(lines, 9999), false);
+  assert.deepEqual(lines, ["- [1001] new content"]);
+});
+
+test("memory_update: the injected section line is replaced — the next run carries the new content", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+
+    // Run 1: fact 1001 is injected into the section.
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\] user prefers concise answers about memory work/);
+
+    // The model corrects the fact mid-session.
+    const update = pi.tools.find((t: any) => t.name === "memory_update");
+    const r = await update.execute(
+      "c1",
+      { fact_id: 1001, content: "user prefers detailed answers about memory work" },
+      undefined,
+      undefined,
+      makeCtx(),
+    );
+    assert.notEqual(r.isError, true);
+    assert.deepEqual(calls("update").at(-1), ["update", "1001", "--content", "user prefers detailed answers about memory work"]);
+
+    // Run 2 (same query → no new search; the section is re-rendered from
+    // factLines): the stale line is gone, the corrected content is what the
+    // model now gets.
+    ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\] user prefers detailed answers about memory work/);
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /concise answers/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_remove: the injected section line is retracted — the next run drops it", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+
+    // Inject both facts (two distinct queries).
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\]/);
+
+    // Remove 1001: its line is retracted; 1002 stays in the section.
+    const remove = pi.tools.find((t: any) => t.name === "memory_remove");
+    await remove.execute("c1", { fact_id: 1001 }, undefined, undefined, makeCtx());
+
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\]/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_supersede: the stale fact's section line is retracted (the replacement joins on a later run)", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+
+    // Inject both facts; 1001 stays in the section so it is never empty.
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\] project database is local SQLite/);
+
+    // Supersede 1002: the stale line is retracted. The replacement is a NEW
+    // fact_id, which would join the section on a later run's search.
+    const supersede = pi.tools.find((t: any) => t.name === "memory_supersede");
+    await supersede.execute("c1", { fact_id: 1002, content: "project database is Postgres" }, undefined, undefined, makeCtx());
+
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /project database is local SQLite/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("memory_merge: the folded-away fact's section line is retracted", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+
+    let ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\]/);
+
+    // Fold 1001 into 1002: the 'from' fact is deleted, so its line is retracted.
+    const merge = pi.tools.find((t: any) => t.name === "memory_merge");
+    await merge.execute("c1", { from_fact_id: 1001, into_fact_id: 1002 }, undefined, undefined, makeCtx());
+
+    ev = userRunEvent("database sqlite");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.doesNotMatch(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1002\]/);
   } finally {
     cleanup();
   }
