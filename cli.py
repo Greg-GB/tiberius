@@ -286,7 +286,10 @@ def _iter_skill_dirs(base: Path) -> list[Path]:
     (<base>/<category>/<skill>/SKILL.md — the Hermes profile layout) both work. The base
     itself is never a skill (a --dir is a dir OF skills, as before)."""
     found: list[Path] = []
-    for root, subdirs, files in os.walk(base):
+    # followlinks=True: skills deploy as symlinks from pi-extensions (the house zero-drift
+    # pattern), so a symlinked skill dir must be walked like a real one — otherwise a NEW
+    # skill placed only inside a symlinked dir is never indexed.
+    for root, subdirs, files in os.walk(base, followlinks=True):
         if "SKILL.md" in files:
             subdirs[:] = [d for d in subdirs if d not in _SKILL_SUPPORT_DIRS]
         subdirs[:] = sorted(d for d in subdirs
