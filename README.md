@@ -258,6 +258,7 @@ rationale, and the gates.
 | [staleness](docs/staleness.md) | age annotation on recall rows |
 | [episodic-convention](docs/episodic-convention.md) | storing dated decisions and events |
 | [auto-extract](docs/auto-extract.md) | broad declarative harvesting (opt-in) |
+| [flywheel](docs/flywheel.md) | the Cursus journal learning loop: recurring failures -> rules + evals |
 
 **Store operations**
 
