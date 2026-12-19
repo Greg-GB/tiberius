@@ -6,6 +6,8 @@ skills on tmp_path, no real user data. Drives cli.main() directly, like test_tib
 
 import json
 
+import pytest
+
 from hermes_plugin_tiberius import cli
 
 
@@ -272,3 +274,25 @@ def test_skill_sync_walk_prunes_excluded_and_support_dirs(tmp_path, capsys):
     assert rc == 0 and out["skills"] == 1
     rows = _skill_rows(capsys, db)
     assert len(rows) == 1 and rows[0]["content"].startswith("real-skill: ")
+
+
+@pytest.mark.require_symlinks
+def test_skill_sync_follows_symlinked_skill_dirs(tmp_path, capsys):
+    """The house zero-drift pattern deploys skills as symlinks from pi-extensions into the
+    scanned dir (ste100-responses is the live example). A symlinked skill dir must be indexed
+    like a real one — otherwise a NEW skill placed only inside a symlinked dir is never counted."""
+    db = str(tmp_path / "m.db")
+    skills = tmp_path / "skills"
+    _make_skill(skills, "widget-fixer", "Use when a widget wobbles or jams.")  # creates skills/
+    # A second skill deployed behind a symlink: it lives in another tree and is linked into
+    # the scanned dir, exactly how ste100-responses is deployed.
+    deployed = tmp_path / "deployed" / "csv-wrangler"
+    _make_skill(deployed.parent, "csv-wrangler", "Use when wrangling messy CSV exports.")
+    (skills / "csv-wrangler").symlink_to(deployed, target_is_directory=True)
+
+    rc, out = _run(capsys, "--db", db, "skill-sync", "--dir", str(skills))
+    assert rc == 0
+    assert out["skills"] == 2 and len(out["added"]) == 2 and out["skipped"] == []
+    rows = {r["content"].split(":")[0]: r for r in _skill_rows(capsys, db)}
+    assert set(rows) == {"widget-fixer", "csv-wrangler"}
+    assert "skill-id:csv-wrangler" in rows["csv-wrangler"]["tags"]
