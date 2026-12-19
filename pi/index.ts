@@ -592,6 +592,44 @@ export function renderMemorySection(
   return lines.join("\n");
 }
 
+// The fact_id a section line carries (`- [<id>] ...`); undefined for the
+// handoff/skill/header lines, which are not fact lines. The prefix is the
+// same shape the injector writes (`- [${f.fact_id}] ${f.content}`), so a
+// line's own id is always the first bracketed number — content that happens
+// to contain `- [123] ` later in the line does not shadow it.
+export function factIdOfLine(line: string): number | undefined {
+  const m = /^- \[(\d+)\] /.exec(line);
+  return m ? Number(m[1]) : undefined;
+}
+
+/**
+ * Apply a fact change to the session's injected fact lines so the section
+ * stops carrying stale content (LIA-1100): memory_update passes the new
+ * content (the line is replaced in place); remove/supersede/merge pass no
+ * content (the line is retracted — the fact has left recall). The line keeps
+ * its position, and the fact stays in seenFacts either way, so a retracted
+ * line is not re-injected by the next run's dedupe. Returns true when a line
+ * matched (the fact was in this session's section) — callers use it only for
+ * debug visibility; a miss (the fact was never injected) is a no-op.
+ *
+ * pi re-renders the section from factLines on the next before_agent_start and
+ * diffs it into a small patch message, so the change reaches the model on the
+ * next run without disturbing the cached prefix of the unchanged lines. The
+ * section is applied per run in pi (there is no mid-run section API), so a
+ * correction made mid-run lands on the next run's context, not the current
+ * run's — append-only was a dedupe choice here, not a pi constraint.
+ */
+export function applyFactChange(factLines: string[], factId: number, newContent?: string): boolean {
+  const idx = factLines.findIndex((l) => factIdOfLine(l) === factId);
+  if (idx < 0) return false;
+  if (newContent === undefined) {
+    factLines.splice(idx, 1);
+  } else {
+    factLines[idx] = `- [${factId}] ${newContent}`;
+  }
+  return true;
+}
+
 // --- dream marks (docs/dreaming.md) -----------------------------------------
 // The settled handler records ONE mark per event type per session in the
 // engine's dream queue (a dedicated SQLite file the CLI's `dream` verbs
@@ -993,7 +1031,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       category: Type.Optional(Type.String({ description: "user_pref | project | tool | general" })),
       trust_delta: Type.Optional(Type.Number({ description: "Trust adjustment, e.g. 0.1 (clamped to 0..1)" })),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const args = ["update", String(params.fact_id)];
       if (params.content) args.push("--content", String(params.content));
@@ -1003,6 +1041,12 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       if (args.length === 2) return { content: [{ type: "text", text: JSON.stringify({ error: "nothing to update: pass content, tags, category, or trust_delta" }) }], details: undefined, isError: true };
       const r = await callEngine(engine, baseArgs, args, undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
+      // The fact changed: if this session injected it, replace the section
+      // line so the next run carries the new content instead of the stale one
+      // (the section is re-rendered from factLines; pi diffs it into a patch).
+      if (!isError && typeof params.content === "string" && ctx) {
+        applyFactChange(stateFor(sessionKey(ctx)).factLines, params.fact_id, params.content);
+      }
       return { content: [{ type: "text", text }], details: undefined, isError };
     },
   });
@@ -1016,10 +1060,15 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     parameters: Type.Object({
       fact_id: Type.Integer({ description: "The id to delete" }),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const r = await callEngine(engine, baseArgs, ["remove", String(params.fact_id)], undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
+      // The fact is gone: retract its section line so the next run does not
+      // keep sending a fact that no longer exists in recall.
+      if (!isError && ctx) {
+        applyFactChange(stateFor(sessionKey(ctx)).factLines, params.fact_id);
+      }
       return { content: [{ type: "text", text }], details: undefined, isError };
     },
   });
@@ -1130,7 +1179,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       tags: Type.Optional(Type.String({ description: "Comma-separated tags for the replacement" })),
       category: Type.Optional(Type.String({ description: "user_pref | project | tool | general" })),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const args = ["supersede", String(params.fact_id), String(params.content)];
       if (params.tags) args.push("--tags", String(params.tags));
@@ -1138,6 +1187,11 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       args.push("--origin", "pi");
       const r = await callEngine(engine, baseArgs, args, undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
+      // The old fact is hidden from recall: retract its section line. The
+      // replacement is a NEW fact_id, which joins the section on a later run.
+      if (!isError && ctx) {
+        applyFactChange(stateFor(sessionKey(ctx)).factLines, params.fact_id);
+      }
       return { content: [{ type: "text", text }], details: undefined, isError };
     },
   });
@@ -1152,10 +1206,17 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       from_fact_id: Type.Integer({ description: "The fact to fold away (deleted; its content/entities/tags move onto 'into')" }),
       into_fact_id: Type.Integer({ description: "The surviving fact (its fact_id is returned with the merged row)" }),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const r = await callEngine(engine, baseArgs, ["merge", String(params.from_fact_id), String(params.into_fact_id)], undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
+      // The 'from' fact is deleted: retract its section line. The 'into' fact
+      // survives (its content is the concatenation); merge is a rare
+      // near-duplicate resolution, and the folded-away fact is the one that
+      // leaves recall, so only its line is retracted here.
+      if (!isError && ctx) {
+        applyFactChange(stateFor(sessionKey(ctx)).factLines, params.from_fact_id);
+      }
       return { content: [{ type: "text", text }], details: undefined, isError };
     },
   });
