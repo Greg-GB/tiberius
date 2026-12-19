@@ -204,7 +204,7 @@ def test_redaction_refuses_with_report(acme, blank, tmp_path):
     the offending items are reported, never silently scrubbed."""
     store = MemoryStore(str(tmp_path / "secret.db"), hrr_dim=64)
     try:
-        fid = store.add_fact("deploy key is sk-abcdefghij1234567890 at /root/secrets/key.pem",
+        fid = store.add_fact("deploy key is Bearer REDACTION-FIXTURE-not-a-real-secret at /root/secrets/key.pem",
                              origin="acme", entities=["deploy"])
         with pytest.raises(dream.RedactionError) as ei:
             dream.export_bundle(store, agent="acme", facts=[fid], report="x", dim=64)

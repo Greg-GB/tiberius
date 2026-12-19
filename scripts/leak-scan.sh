@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+#
+# Leak / sensitive-data scan for the tiberius repo.
+#
+# Run before every commit and before any publish; also wired into the CI
+# tests workflow. Non-zero exit = sensitive data found OR the scan itself
+# errored (fail closed: a broken scanner must never masquerade as "clean").
+# Fix a real hit, do not bypass it.
+#
+# Discovery is `git ls-files` — the scan surface is exactly the files that
+# would ship (tracked/staged). Host-local gitignored material (deployed agent
+# skills under skills/pi/, the local memory *.db stores) is therefore never
+# scanned and never trips the gate, even though it legitimately carries
+# internal infra details. The scanner excludes itself + scripts/leak-patterns.local.
+#
+# Two pattern sets:
+#   GENERIC  hardcoded below - private IP ranges, secret shapes, transcript
+#            markers. Safe to commit/publish: contains no personal values.
+#   PERSONAL scripts/leak-patterns.local (gitignored) - names, emails,
+#            locations, host paths. One extended-regex per line, matched
+#            case-insensitively. Personal values live ONLY in that local file,
+#            never in this committed script.
+#
+# `--self-test` proves detection + exclusion against fixture git repos; CI
+# runs it, so a broken scanner can never pass silently.
+#
+# Fixture law: tests/eval fixtures that intentionally carry token/IP-shaped
+# content use RFC 5737 documentation addresses (192.0.2.0/24 etc.) and
+# Bearer-shaped fake tokens — values that exercise the same code paths
+# without matching the GENERIC set below. Do not "fix" a hit by weakening a
+# test; change the fixture value to an obviously-safe placeholder instead.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 2
+
+# Private IP ranges (RFC1918), secret shapes, transcript markers. No personal values.
+GENERIC='10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN[^-]*PRIVATE KEY-----|KEYWORD_REDACTED'
+
+# The scan surface: tracked/staged files only (what would ship), minus the
+# scanner itself + its local patterns file. git ls-files honors .gitignore, so
+# host-local material never enters the surface.
+list_files() { # $1 = repo root
+  git -C "$1" ls-files | grep -v -e '^scripts/leak-scan\.sh$' -e '^scripts/leak-patterns\.local$'
+}
+
+# Run one grep pass over the surface. $1 root, $2 flag string (-n or -ni),
+# $3 pattern. Prints matches; returns grep's status: 0 = matches, 1 = clean,
+# >=2 = the scan itself broke (caller must fail closed).
+run_scan() {
+  local root="$1" flags="$2" pattern="$3"
+  local files=() f
+  while IFS= read -r f; do files+=("$root/$f"); done < <(list_files "$root")
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "(no files to scan — discovery returned nothing)" >&2
+    return 2
+  fi
+  # shellcheck disable=SC2086  # flags word-splits on purpose: -n / -ni
+  grep $flags -E "$pattern" -- "${files[@]}"
+}
+
+# Grep-status handling shared by the live scans and the self-test: 0/1 are
+# outcomes, anything else is a broken scan and fails closed.
+classify_scan() { # $1 = grep exit status -> echoes clean|leak|error
+  case "$1" in
+    0) echo leak ;;
+    1) echo clean ;;
+    *) echo error ;;
+  esac
+}
+
+scan_and_report() { # $1 root, $2 flags, $3 pattern, $4 label
+  local root="$1" flags="$2" pattern="$3" label="$4"
+  local out rc verdict
+  out="$(run_scan "$root" "$flags" "$pattern")"
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  verdict="$(classify_scan "$rc")"
+  case "$verdict" in
+    leak)
+      echo ">> LEAK: $label pattern(s) found above" >&2
+      return 1
+      ;;
+    error)
+      echo ">> SCAN ERROR: $label scan broke (grep status $rc) - failing closed" >&2
+      return 2
+      ;;
+    *)
+      echo clean
+      ;;
+  esac
+  return 0
+}
+
+self_test() {
+  local d status=0
+  d="$(mktemp -d "${TMPDIR:-/tmp}/leak-scan-selftest.XXXXXX")" || return 2
+  trap "rm -rf '$d'" RETURN
+
+  # Clean tree: a git repo with one innocuous tracked file.
+  mkdir -p "$d/clean"
+  echo "nothing sensitive here" > "$d/clean/ok.txt"
+  git -C "$d/clean" init -q
+  git -C "$d/clean" add -A
+
+  # Dirty tree: a git repo. Tracked files carry leak-shaped content (caught);
+  # the scanner itself + gitignored local-only material carry the same shapes
+  # but must stay invisible (they never ship).
+  mkdir -p "$d/dirty/scripts" "$d/dirty/local"
+  printf 'addr 10.4.5.6\n' > "$d/dirty/leak-ip.txt"
+  # Secret-shaped fixtures are assembled at runtime from fragments: the
+  # contiguous shapes must never appear in this file (it is exempt from its
+  # own scan, but tooling that logs agent input redacts them there).
+  local sksuffix
+  sksuffix="$(printf '%s' 'abcdefghijklmnopqrst')"
+  printf 'tok sk-%s\n' "$sksuffix" > "$d/dirty/leak-sk.txt"
+  printf -- '%s%s%s%s\n' '-----BEGIN' ' OPENSSH ' 'PRIVATE' ' KEY-----' > "$d/dirty/leak-key.txt"
+  printf 'transcript KEYWORD_REDACTED here\n' > "$d/dirty/leak-marker.txt"
+  printf 'a person <someone@example.invalid> wrote this\n' > "$d/dirty/leak-personal.txt"
+  # Self-exclusion probe: the scanner never scans itself.
+  printf 'addr 10.4.5.6\n' > "$d/dirty/scripts/leak-scan.sh"
+  # Gitignored local-only probe: same shapes, must stay invisible.
+  printf 'local/\n' > "$d/dirty/.gitignore"
+  printf 'addr 10.4.5.6\n' > "$d/dirty/local/hidden.txt"
+  git -C "$d/dirty" init -q
+  git -C "$d/dirty" add -A
+
+  local out rc
+  # 1. Clean tree passes the generic scan.
+  out="$(run_scan "$d/clean" -n "$GENERIC")"; rc=$?
+  [ "$(classify_scan "$rc")" = clean ] || { echo "self-test FAIL: clean tree generic scan rc=$rc" >&2; status=1; }
+  # 2. Dirty tree is caught, file by file.
+  out="$(run_scan "$d/dirty" -n "$GENERIC")"; rc=$?
+  [ "$(classify_scan "$rc")" = leak ] || { echo "self-test FAIL: dirty tree generic scan rc=$rc" >&2; status=1; }
+  local want
+  for want in leak-ip.txt leak-sk.txt leak-key.txt leak-marker.txt; do
+    case "$out" in
+      *"$want"*) ;;
+      *) echo "self-test FAIL: generic scan missed $want" >&2; status=1;
+    esac
+  done
+  # 3. Exclusions hold: the scanner itself + gitignored local-only material.
+  case "$out" in
+    *leak-scan.sh*) echo "self-test FAIL: scan saw excluded scripts/leak-scan.sh" >&2; status=1 ;;
+    *local/hidden.txt*) echo "self-test FAIL: scan saw gitignored local/hidden.txt" >&2; status=1 ;;
+  esac
+  # 4. Personal patterns fire on their fixture and stay silent on clean.
+  out="$(run_scan "$d/dirty" -ni 'someone@example\.invalid')"; rc=$?
+  { [ "$(classify_scan "$rc")" = leak ] && printf '%s' "$out" | grep -q leak-personal.txt; } \
+    || { echo "self-test FAIL: personal scan did not catch its fixture" >&2; status=1; }
+  out="$(run_scan "$d/clean" -ni 'someone@example\.invalid')"; rc=$?
+  [ "$(classify_scan "$rc")" = clean ] || { echo "self-test FAIL: clean tree personal scan rc=$rc" >&2; status=1; }
+  # 5. The status mapping is right: matches=leak, no-match=clean, else=error.
+  { [ "$(classify_scan 2)" = error ] && [ "$(classify_scan 0)" = leak ] && [ "$(classify_scan 1)" = clean ]; } \
+    || { echo "self-test FAIL: classify_scan mapping wrong" >&2; status=1; }
+
+  if [ "$status" -eq 0 ]; then
+    echo ">> leak-scan self-test: ok"
+  else
+    echo ">> leak-scan self-test: FAILED" >&2
+  fi
+  return "$status"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  self_test
+  exit $?
+fi
+
+status=0
+
+echo "== generic scan (private IPs, secret shapes, markers) =="
+# leak (rc 1) and scan-error (rc >=2) both fail closed; clean (rc 0) does not.
+scan_and_report "." -n "$GENERIC" "generic" || status=1
+
+LOCAL="scripts/leak-patterns.local"
+echo "== personal scan ($LOCAL) =="
+if [ -f "$LOCAL" ]; then
+  PATS="$(grep -vE '^[[:space:]]*(#|$)' "$LOCAL" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd'|' -)"
+  if [ -n "$PATS" ]; then
+    scan_and_report "." -ni "$PATS" "personal" || status=1
+  else
+    echo "(no patterns defined)"
+  fi
+else
+  echo "SKIP: $LOCAL not found - personal-data checks disabled."
+  echo "      Create it (gitignored), one regex per line: names, emails,"
+  echo "      locations, host paths. One regex per line; use word boundaries."
+fi
+
+exit "$status"
