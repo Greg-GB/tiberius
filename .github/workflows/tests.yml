@@ -14,6 +14,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # Leak / sensitive-data gate (fail closed): private IP ranges, secret
+      # shapes, transcript markers. --self-test proves the scanner detects +
+      # excludes correctly, so a broken scanner can never pass silently.
+      - name: Leak scan
+        run: |
+          bash scripts/leak-scan.sh --self-test
+          bash scripts/leak-scan.sh
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"

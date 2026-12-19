@@ -58,8 +58,8 @@ BROAD_NEGATIVES = [
     "I am tired.",                                                # ephemeral state
     "We are going to ship tomorrow.",                             # ephemeral intent
     "I think the deploy is fine.",                                # hedged
-    "hmm, the server is at 10.0.1.5.",                            # mid-sentence (one long sentence)
-    "sure, but the server is at 10.0.1.5",                        # preamble before the declarative
+    "hmm, the server is at 192.0.2.5.",                            # mid-sentence (one long sentence)
+    "sure, but the server is at 192.0.2.5",                        # preamble before the declarative
 ]
 
 
