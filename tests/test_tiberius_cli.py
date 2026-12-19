@@ -688,3 +688,55 @@ def test_cli_rows_carry_age_and_stale(tmp_path, capsys):
     _run(capsys, "--db", db, "add", "The GadgetWorks plant runs two shifts.")
     out = _run(capsys, "--db", db, "search", "gadgetworks")
     assert out["results"][0]["age_days"] == 0 and "stale" not in out["results"][0]
+
+
+def test_cli_backup_produces_a_restorable_copy(tmp_path, capsys, monkeypatch):
+    """backup (LIA-975): a consistent copy of the store via SQLite's online backup
+    API — finalized to a single self-contained file, and restorable: the fact count
+    and a sample query survive a bare copy of the backup."""
+    import os
+    import shutil
+
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "The backup verb uses the SQLite online backup API.")
+    _run(capsys, "--db", db, "add", "Consistent copies matter under concurrent writers.")
+    # This test is about the memory store; keep any dream queue out of it.
+    monkeypatch.delenv("TIBERIUS_DREAM_DB", raising=False)
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+
+    out = _run(capsys, "--db", db, "backup", "--no-dream")
+    assert len(out["backups"]) == 1
+    mem = out["backups"][0]
+    assert mem["kind"] == "memory" and mem["table"] == "facts"
+    assert mem["rows"] == 2 and mem["integrity"] == "ok"
+    # Finalized to one file: no -wal/-shm companions that a bare copy would lose.
+    assert not os.path.exists(mem["backup"] + "-wal")
+    assert not os.path.exists(mem["backup"] + "-shm")
+
+    # Restore drill: the copy stands on its own — fact count + a sample query.
+    restored = tmp_path / "restore" / "m.db"
+    restored.parent.mkdir(parents=True)
+    shutil.copy(mem["backup"], restored)
+    assert _run(capsys, "--db", str(restored), "stats")["total"] == 2
+    hit = _run(capsys, "--db", str(restored), "search", "online backup API", "--top", "1")
+    assert hit["results"][0]["content"] == "The backup verb uses the SQLite online backup API."
+
+
+def test_cli_backup_includes_the_dream_queue(tmp_path, capsys, monkeypatch):
+    """backup also copies the dream queue when one exists (LIA-975); --no-dream
+    backs up the memory store alone."""
+    db = str(tmp_path / "m.db")
+    dream = str(tmp_path / "dream.db")
+    _run(capsys, "--db", db, "add", "A fact for the backup test.")
+    monkeypatch.setenv("TIBERIUS_DREAM_DB", dream)
+    _run(capsys, "dream", "mark", "--source", "pi", "--session", "s1",
+         "--event", "user_correction", "--turn", "t1", "--summary", "a correction", "--evidence", "ev")
+
+    out = _run(capsys, "--db", db, "backup")
+    by_kind = {b["kind"]: b for b in out["backups"]}
+    assert set(by_kind) == {"memory", "dream"}
+    assert by_kind["dream"]["table"] == "marks" and by_kind["dream"]["rows"] == 1
+    assert by_kind["dream"]["integrity"] == "ok"
+
+    out2 = _run(capsys, "--db", db, "backup", "--no-dream")
+    assert [b["kind"] for b in out2["backups"]] == ["memory"]

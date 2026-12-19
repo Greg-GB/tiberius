@@ -16,6 +16,7 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli [--db PATH] supersede <fact_id> <content> [--category C] [--tags a,b]   # replace a fact; old row stays readable via show
   python3 -m tiberius.cli [--db PATH] list [--category C] [--min-trust T] [--since S] [--top N] [--order trust|retrieval|recent|stale]
   python3 -m tiberius.cli [--db PATH] stats
+  python3 -m tiberius.cli [--db PATH] backup [--dest DIR] [--no-dream]   # consistent backup of the store + dream queue (docs/backup.md)
   python3 -m tiberius.cli [--db PATH] hygiene [--limit N] [--max-words N] [--min-trust T] [--apply orphans]
   python3 -m tiberius.cli [--db PATH] checkpoint set <session> "task: …" ["decision: …" ...]   # replace (one active per session)
   python3 -m tiberius.cli [--db PATH] checkpoint show <session>
@@ -47,6 +48,7 @@ import json
 import os
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .brief import brief
@@ -382,6 +384,87 @@ def _skill_sync(args: argparse.Namespace, store: MemoryStore) -> dict:
             "pruned": pruned, "skipped": skipped}
 
 
+def _sqlite_backup(src: Path, dst: Path) -> None:
+    """Copy one SQLite file to dst with the online backup API.
+
+    The backup API — never a plain file copy: a ``cp`` of a live WAL-mode database
+    can miss the last un-checkpointed transactions (and the -wal/-shm state that
+    accompanies them), so the copy restores to a torn or stale store. The API
+    takes a transactionally-consistent snapshot even while another connection
+    holds the database. Same mechanism eval/run_eval.py uses to back a live store
+    up before reading it."""
+    if dst.exists():
+        dst.unlink()
+    src_conn = sqlite3.connect(src)
+    try:
+        dst_conn = sqlite3.connect(dst)
+        try:
+            src_conn.backup(dst_conn)
+            # Finalize the copy as a single self-contained file: the backup API
+            # preserves the source's WAL header, which would leave -wal/-shm
+            # companions behind — and a backup that is copied or restored on its
+            # own must not depend on them. Fold any WAL frames in, then leave
+            # DELETE journal mode so the .db file stands alone.
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            dst_conn.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+
+
+def _backup(args: argparse.Namespace) -> int:
+    """Consistent backup of the memory store + dream queue (docs/backup.md).
+
+    First-class replacement for the ad-hoc ``cp`` habit: copies each Tiberius
+    SQLite file with the online backup API (safe against concurrent writers),
+    verifies every copy with PRAGMA integrity_check + a content count, and reports
+    the result as JSON. The dream queue is optional — copied only when its path
+    resolves and the file exists — so a store with no dream history backs up
+    cleanly instead of failing. Same JSON contract as the rest of the CLI."""
+    try:
+        mem_src = Path(_db_path(args)).expanduser()
+        if not mem_src.is_file():
+            print(json.dumps({"error": f"memory store not found: {mem_src}"}))
+            return 1
+
+        sources: list[tuple[str, Path]] = [("memory", mem_src)]
+        if not args.no_dream:
+            try:
+                dream_path = Path(resolve_dream_db_path(args.dream_db)).expanduser()
+                if dream_path.is_file():
+                    sources.append(("dream", dream_path))
+            except ValueError:
+                pass  # dream queue not configured — a memory-store-only backup is still valid
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dest_dir = Path(args.dest).expanduser() if args.dest else mem_src.parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        backups = []
+        for kind, src in sources:
+            dst = dest_dir / f"{src.stem}.backup-{stamp}.db"
+            _sqlite_backup(src, dst)
+            entry: dict = {"kind": kind, "source": str(src), "backup": str(dst),
+                           "bytes": dst.stat().st_size}
+            check = sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
+            try:
+                verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
+                entry["integrity"] = "ok" if verdict == "ok" else str(verdict)
+                table = "facts" if kind == "memory" else "marks"
+                entry["table"] = table
+                entry["rows"] = check.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            finally:
+                check.close()
+            backups.append(entry)
+
+        print(json.dumps({"timestamp": stamp, "dest": str(dest_dir), "backups": backups}))
+        return 0
+    except (ValueError, sqlite3.Error) as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 1
+
+
 # brief: the token-budgeted context pack (design: docs/brief.md) lives in
 # brief.py — the shared implementation the CLI subcommand, the OpenCode
 # plugin tool, and the Hermes provider action all wrap.
@@ -491,6 +574,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("from_fact_id", type=int, help="the fact to fold away (deleted)")
     s.add_argument("into_fact_id", type=int, help="the surviving fact")
     sub.add_parser("stats", help="store orientation: totals, category mix, trust buckets, stale count")
+    s = sub.add_parser("backup", help="consistent backup of the memory store + dream queue (SQLite online backup API; docs/backup.md)")
+    s.add_argument("--dest", help="destination directory (default: the memory store's own directory)")
+    s.add_argument("--no-dream", action="store_true", help="back up the memory store only (skip the dream queue)")
     s = sub.add_parser("hygiene", help="store health report: orphans, near-duplicates, oversized, low-trust (docs/hygiene.md)")
     s.add_argument("--apply", choices=["orphans"], help="the only auto-fix: prune entities with zero linked facts (not single-fact)")
     s.add_argument("--limit", type=int, default=20, help="max items per section (default: 20)")
@@ -567,6 +653,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dream_share(a)  # memory store only — before the dream queue opens
     if a.cmd == "dream":
         return _dream(a)
+    if a.cmd == "backup":
+        return _backup(a)  # raw-file operation — runs before the MemoryStore opens
     if a.cmd in ("search", "brief", "reason", "contradict", "list"):
         a.top = max(1, a.top)  # SQLite LIMIT -1 means unlimited — a negative --top must not dump the store
     store = MemoryStore(db_path=_db_path(a))

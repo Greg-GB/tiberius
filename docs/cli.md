@@ -11,6 +11,7 @@ The verb groups, at a glance (full syntax below):
 | Recall | `search` `probe` `show` `entities` `related` `reason` `brief` `drift` | [brief](brief.md), [drift](drift.md), [show](show.md), [entities](entities.md) |
 | Write | `add` `add-batch` `update` `remove` `supersede` `merge` | [merge](merge.md), [supersede](supersede.md), [batch](batch.md) |
 | Browse + train | `list` `stats` `feedback` | [stats](stats.md) |
+| Store backup | `backup` | [backup](backup.md) |
 | Maintenance | `hygiene` `contradict` `reextract` | [hygiene](hygiene.md), [reextract](reextract.md) |
 | Handoff | `checkpoint` `handoff` | [checkpoint](checkpoint.md), [handoff](handoff.md) |
 | Skills | `skill-sync` | [skill-retrieval](skill-retrieval.md) |
@@ -42,6 +43,7 @@ python3 -m tiberius.cli --db PATH merge <from_id> <into_id>
 python3 -m tiberius.cli --db PATH hygiene [--limit N] [--max-words N] [--min-trust T] [--apply orphans]
 python3 -m tiberius.cli --db PATH list [--category C] [--min-trust T] [--since 30m|2h|7d|2w|YYYY-MM-DD] [--top N] [--order trust|retrieval|recent|stale] [--origin O] [--exclude-origin O]
 python3 -m tiberius.cli --db PATH stats
+python3 -m tiberius.cli --db PATH backup [--dest DIR] [--no-dream]   # consistent backup of the store + dream queue (docs/backup.md)
 python3 -m tiberius.cli --db PATH checkpoint set <session> "task: …" ["decision: …" ...]
 python3 -m tiberius.cli --db PATH checkpoint show <session>
 python3 -m tiberius.cli --db PATH checkpoint clear <session>

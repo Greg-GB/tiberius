@@ -204,10 +204,11 @@ When skill sync is enabled (either harness's skill option), the same file also
 holds one `skill`-category fact per `SKILL.md` — it moves, backs up, and
 deletes with the file like everything else.
 
-To move your memory, move the file. To back it up, use SQLite's backup API
-(`sqlite3 source.db ".backup dest.db"`, or Python's `sqlite3` `backup()`
-method) or copy while the agent is idle — a plain file copy of a live
-WAL-mode DB can miss the most recent writes. To inspect it, use any SQL
+To move your memory, move the file. To back it up, use `tiberius backup` — it
+copies the store (and dream queue) with SQLite's online backup API, safe while
+the agent runs, finalized to a single self-contained file, and verified with an
+integrity check (docs/backup.md). A plain file copy of a live WAL-mode DB can
+miss the most recent writes. To inspect it, use any SQL
 tool — no `sqlite3` CLI needed; Python's stdlib (a requirement anyway) does
 it. Node.js users: the file is plain SQLite in WAL mode — open it directly
 (e.g. with `better-sqlite3`, read-only) for standard SQL and FTS5 queries;
