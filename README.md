@@ -129,6 +129,18 @@ NumPy (`pip install numpy`) for HRR reranking; without it the engine degrades
 to keyword mode (FTS5 + Jaccard; entity composition still works via SQL).
 Details: [Prerequisites](#prerequisites).
 
+### CLI (one-liner or pipx)
+
+```sh
+curl -fsSL https://byram.ai/install/tiberius | sh
+```
+
+Installs the `tiberius` CLI with pipx (a private venv under `~/.local`
+as fallback); no compiler, Python 3.11+. The same script is committed at
+[`install.sh`](install.sh) in this repo — run it with `sh install.sh`.
+Pin a version with `TIBERIUS_VERSION=vX.Y.Z`; choose the install root
+with `PREFIX=...`.
+
 ### Hermes
 
 ```bash
