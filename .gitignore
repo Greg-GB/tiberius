@@ -19,3 +19,4 @@ build/
 # that are already tracked — the negation just documents the intent.
 skills/pi/*/
 !skills/pi/tiberius-dreaming/
+flywheel-reports/
