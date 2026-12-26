@@ -16,6 +16,7 @@ The verb groups, at a glance (full syntax below):
 | Handoff | `checkpoint` `handoff` | [checkpoint](checkpoint.md), [handoff](handoff.md) |
 | Skills | `skill-sync` | [skill-retrieval](skill-retrieval.md) |
 | Extraction | `extract` | — |
+| Capture | `distill` | [distill](distill.md) |
 | Dreaming | `dream` (`mark` `list` `done` `prune` `target` `share`) | [dreaming](dreaming.md), [dream-share](dream-share.md) |
 
 ## Usage
@@ -53,6 +54,8 @@ python3 -m tiberius.cli --db PATH handoff clear [--scope DIR]
 python3 -m tiberius.cli --db PATH handoff promote <session> [--scope DIR]   # move a session's checkpoint into the directory's handoff
 python3 -m tiberius.cli --db PATH skill-sync --dir DIR [--dir DIR ...] [--prune]
 echo '[{"role":"user","content":"..."}]' | python3 -m tiberius.cli --db PATH extract
+python3 -m tiberius.cli --db PATH distill --board KEY [--since W] [--dry-run] --board-url URL --token-file FILE   # capture pipeline: mine board done-notes into the store (docs/distill.md)
+python3 -m tiberius.cli --db PATH distill --report [--board KEY]   # board-harvest metrics: weekly harvest + promotion counts
 python3 -m tiberius.cli dream mark --source hermes --session ID --event TYPE --turn TID --summary "..." --evidence "..." [--fact-ids 1,2]
 python3 -m tiberius.cli dream list [--status pending|done] [--limit N]
 python3 -m tiberius.cli dream done <mark_id>

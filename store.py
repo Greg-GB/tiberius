@@ -842,13 +842,33 @@ class MemoryStore:
                 "SELECT COUNT(*) AS n FROM facts WHERE origin LIKE '%-broad' AND trust_score < 0.3")["n"]
             broad = {"total": broad_total, "sub_floor": broad_sub,
                      "promoted": broad_total - broad_sub, "cap": BROAD_PROMOTION_CAP}
+            # Board-harvest population (docs/distill.md): rows written by the
+            # capture pipeline carry a board: origin prefix. Harvested facts land
+            # AT the 0.3 recall floor (recallable + rateable from day one — the
+            # LIA-945 lesson); promoted = feedback pushed them above the floor,
+            # sub_floor = unhelpful feedback pushed them below. Always present
+            # (zero-shaped when the store has no board rows) so the key is stable.
+            board_total = self._one("SELECT COUNT(*) AS n FROM facts WHERE origin LIKE 'board:%'")["n"]
+            board_sub = self._one(
+                "SELECT COUNT(*) AS n FROM facts WHERE origin LIKE 'board:%' AND trust_score < 0.3")["n"]
+            board_prom = self._one(
+                "SELECT COUNT(*) AS n FROM facts WHERE origin LIKE 'board:%' AND trust_score > 0.3")["n"]
+            board = {"total": board_total, "sub_floor": board_sub, "promoted": board_prom}
             filler_skips_7d = self._one(
                 "SELECT COALESCE(SUM(skips), 0) AS n FROM filler_stats "
                 "WHERE day >= date('now', '-6 days')")["n"]
             return {"total": total, "entities": entities, "by_category": by_category,
                     "by_origin": by_origin,
                     "trust_buckets": trust_buckets, "stale_count": stale, "pools": pools,
-                    "misses": misses, "broad": broad, "filler": {"skips_7d": filler_skips_7d}}
+                    "misses": misses, "broad": broad, "board": board, "filler": {"skips_7d": filler_skips_7d}}
+
+    def fact_id_for_content(self, content: str) -> int | None:
+        """The fact_id of the row whose content is exactly this string, else None.
+        Read-only lookup on the UNIQUE(content) dedup key — lets callers preview
+        duplicates without writing (the board distiller's dry-run, docs/distill.md)."""
+        with self._lock:
+            row = self._one("SELECT fact_id FROM facts WHERE content = ?", (content.strip(),))
+            return int(row["fact_id"]) if row is not None else None
 
     def get_fact(self, fact_id: int) -> dict | None:
         """Read one fact by id: the full row plus its linked entities (name + aliases).
