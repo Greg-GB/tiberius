@@ -28,6 +28,8 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli [--db PATH] handoff promote <session> [--scope DIR]   # move a session's checkpoint to the directory's handoff
   python3 -m tiberius.cli [--db PATH] skill-sync --dir DIR [--dir DIR ...] [--prune]
   echo '[{"role":"user","content":"..."}]' | python3 -m tiberius.cli [--db PATH] extract
+  python3 -m tiberius.cli [--db PATH] distill --board KEY [--since W] [--dry-run] --board-url URL --token-file FILE   # capture pipeline: mine board done-notes into the store (docs/distill.md)
+  python3 -m tiberius.cli [--db PATH] distill --report [--board KEY]   # board-harvest metrics: weekly harvest + promotion counts
   python3 -m tiberius.cli dream mark --source hermes --session ID --event TYPE --turn TID --summary "..." --evidence "..." [--fact-ids 1,2]
   python3 -m tiberius.cli dream list [--status pending|done] [--limit N]
   python3 -m tiberius.cli dream done <mark_id>
@@ -58,6 +60,7 @@ except ImportError:  # Windows has no flock: the sweep then runs unlocked
     fcntl = None  # type: ignore[assignment]
 
 from .brief import brief
+from .distill import board_report, fetch_board_notes, harvest
 from .drift import drift
 from .dream import EVENTS, DreamQueue, compose_target, export_bundle, import_bundle, resolve_dream_db_path
 from .retrieval import FactRetriever, is_filler_message
@@ -675,6 +678,36 @@ def _backup_sweep(args: argparse.Namespace) -> int:
 # plugin tool, and the Hermes provider action all wrap.
 
 
+def _distill(a: argparse.Namespace, store: MemoryStore) -> dict:
+    """capture pipeline verb (docs/distill.md): --report prints the
+    board-harvest metrics surface (no fetch); otherwise fetch the board's
+    notes face and harvest into the store (or preview with --dry-run).
+    Fetch credentials come from flags or env (TIBERIUS_BOARD_URL /
+    TIBERIUS_BOARD_TOKEN_FILE) — no host path or token is baked in. Any
+    failure raises ValueError — the shared JSON-error contract, never a
+    traceback, and a broken feed never half-harvests silently."""
+    if a.report:
+        rep = board_report(store)
+        if a.board:
+            rep = dict(rep, boards={a.board: rep["boards"].get(a.board, {})})
+        return rep
+    if not a.board:
+        raise ValueError("distill needs --board KEY (or --report for the metrics surface)")
+    base_url = a.board_url or os.environ.get("TIBERIUS_BOARD_URL", "")
+    token_file = a.token_file or os.environ.get("TIBERIUS_BOARD_TOKEN_FILE", "")
+    if not base_url or not token_file:
+        raise ValueError("distill fetch needs --board-url URL and --token-file FILE "
+                         "(or env TIBERIUS_BOARD_URL / TIBERIUS_BOARD_TOKEN_FILE)")
+    try:
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"token file {token_file!r} is not readable: {exc}") from exc
+    if not token:
+        raise ValueError(f"token file {token_file!r} is empty")
+    notes = fetch_board_notes(a.board, base_url=base_url, token=token)
+    return harvest(notes, store, a.board, since=a.since, dry_run=a.dry_run)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="tiberius")
     p.add_argument("--db", help="SQLite path (default: $TIBERIUS_DB or ~/.tiberius/memory.db)")
@@ -819,6 +852,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="also extract broad sentence-initial declaratives; written below the recall "
                         "floor (docs/auto-extract.md) and promoted by feedback")
 
+    s = sub.add_parser("distill", help="capture pipeline: mine board done-notes into the store (docs/distill.md)")
+    s.add_argument("--board", help="board key to mine (required unless --report)")
+    s.add_argument("--since", help="only notes created at or after: ISO (YYYY-MM-DD[ HH:MM:SS] UTC) or relative (30m/2h/7d/2w)")
+    s.add_argument("--dry-run", action="store_true", help="preview: report the write set + samples, write nothing")
+    s.add_argument("--report", action="store_true", help="print the board-harvest metrics surface and exit (no fetch)")
+    s.add_argument("--board-url", help="board base URL (or env TIBERIUS_BOARD_URL)")
+    s.add_argument("--token-file", help="file holding the board token (or env TIBERIUS_BOARD_TOKEN_FILE)")
+
     # dream: the offline consolidation pass's mark queue (docs/dreaming.md).
     # A dedicated file, never the memory store — see dream.py's header for why.
     d = sub.add_parser("dream", help="dream: mark queue (mark/list/done/prune/target) + share exchange (docs/dreaming.md, docs/dream-share.md)")
@@ -882,6 +923,12 @@ def main(argv: list[str] | None = None) -> int:
             # Store-only operation (no retrieval) — runs before the FactRetriever is built.
             # A missing dir raises ValueError, surfaced by the shared JSON-error contract below.
             print(json.dumps(_skill_sync(a, store)))
+            return 0
+        if a.cmd == "distill":
+            # Capture pipeline (docs/distill.md): store-only + a user-invoked read-only
+            # board fetch. Same contract: missing credentials or an unreachable board raise
+            # ValueError -> JSON error, never a traceback.
+            print(json.dumps(_distill(a, store)))
             return 0
         ret = _retriever(store, _db_path(a))
         if a.cmd == "brief":

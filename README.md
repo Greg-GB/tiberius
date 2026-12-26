@@ -85,6 +85,7 @@ The code map (deep dive: [ARCHITECTURE.md](ARCHITECTURE.md)):
 | `retrieval.py` | search / probe / related / reason — SQL entity graph composes, HRR ranks within the set |
 | `brief.py` | `brief`: the token-budgeted context pack ([design](docs/brief.md)) |
 | `drift.py` | `drift`: the two-sided plan/state comparison ([design](docs/drift.md)) |
+| `distill.py` | `distill`: the board done-note capture pipeline ([design](docs/distill.md)) |
 | `holographic.py` | HRR phase-vector algebra (numpy optional; keyword mode without it) |
 | `provider.py` | Hermes `MemoryProvider` adapter (in-process) → [docs/hermes.md](docs/hermes.md) |
 | `cli.py` | generic JSON entrypoint for every other harness → [docs/cli.md](docs/cli.md) |
