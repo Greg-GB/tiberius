@@ -24,7 +24,8 @@ import { appendFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 if (process.env.TIBERIUS_FAKE_LOG) {
-  appendFileSync(process.env.TIBERIUS_FAKE_LOG ?? "", JSON.stringify({ argv }) + "\n");
+  appendFileSync(process.env.TIBERIUS_FAKE_LOG ?? "",
+    JSON.stringify({ argv, dreamDbEnv: process.env.TIBERIUS_DREAM_DB ?? null }) + "\n");
 }
 
 const skillsDir = process.env.TIBERIUS_FAKE_SKILLS_DIR ?? "";
@@ -303,6 +304,23 @@ switch (cmd) {
     // Write/maintenance surface: ack with the echoed args (tests assert the
     // argv, including --origin, not the effects).
     console.log(JSON.stringify({ ok: true, cmd, args: rest }));
+    break;
+  }
+  case "backup-sweep": {
+    if (process.env.TIBERIUS_FAKE_FAIL === "backup-sweep") fail("backup-sweep");
+    // Emulates cli.py backup-sweep (docs/backup.md §Scheduled regime). The
+    // regime itself (dest/interval/keep, age gate, rotation, lock) is the
+    // Python suite's job — the hook only triggers, so the fake reports the
+    // swept flag the hook's telemetry reads. TIBERIUS_FAKE_SWEEP=fresh flips
+    // it to the skip path.
+    const swept = process.env.TIBERIUS_FAKE_SWEEP !== "fresh";
+    console.log(JSON.stringify({
+      swept,
+      dest: "<fake>",
+      interval_hours: 24,
+      keep: 14,
+      reason: swept ? "stale: newest snapshot was 30.0 h old" : "fresh: newest snapshot is 0.1 h old (interval 24 h)",
+    }));
     break;
   }
   default:

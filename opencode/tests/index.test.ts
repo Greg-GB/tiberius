@@ -362,7 +362,7 @@ function clearLog(): void {
 }
 // The session-end loop runs in the background, so waiting on it means polling
 // the engine log (each engine call appends one line before the child exits).
-async function waitForLog(min: number): Promise<{ argv: string[] }[]> {
+async function waitForLog(min: number): Promise<{ argv: string[]; dreamDbEnv: string | null }[]> {
   const deadline = Date.now() + 5000;
   for (;;) {
     const lines = logEntries();
@@ -1059,20 +1059,22 @@ test("session end: dream marks — repeated tool errors + user correction, one p
     const argOf = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
     const marks = entries.filter((e) => e.argv[2] === "dream" && e.argv[3] === "mark");
     assert.equal(marks.length, 2);
-    const byEvent = new Map(marks.map((m) => [argOf(m.argv, "--event"), m.argv]));
+    const byEvent = new Map(marks.map((m) => [argOf(m.argv, "--event"), m]));
     assert.deepEqual([...byEvent.keys()].sort(), ["repeated_tool_error", "user_correction"]);
     const errMark = byEvent.get("repeated_tool_error")!;
-    assert.equal(argOf(errMark, "--source"), "opencode");
-    assert.equal(argOf(errMark, "--session"), "ses1");
-    assert.equal(argOf(errMark, "--turn"), "u2");
-    assert.equal(argOf(errMark, "--dream-db"), dreamDb);
-    assert.ok(argOf(errMark, "--summary").startsWith("repeated tool errors (2 failed calls: bash)"));
-    assert.ok(argOf(errMark, "--evidence").includes("bash: sh: deploy.sh: Permission denied"));
-    assert.ok(argOf(errMark, "--evidence").includes("bash: exit code 126: command not found"));
+    assert.equal(argOf(errMark.argv, "--source"), "opencode");
+    assert.equal(argOf(errMark.argv, "--session"), "ses1");
+    assert.equal(argOf(errMark.argv, "--turn"), "u2");
+    // The dream path rides the child env (TIBERIUS_DREAM_DB), never a
+    // subcommand-level flag — argparse refuses --dream-db after the verb.
+    assert.equal(errMark.dreamDbEnv, dreamDb);
+    assert.ok(argOf(errMark.argv, "--summary").startsWith("repeated tool errors (2 failed calls: bash)"));
+    assert.ok(argOf(errMark.argv, "--evidence").includes("bash: sh: deploy.sh: Permission denied"));
+    assert.ok(argOf(errMark.argv, "--evidence").includes("bash: exit code 126: command not found"));
     const corrMark = byEvent.get("user_correction")!;
-    assert.equal(argOf(corrMark, "--turn"), "u2");
-    assert.ok(argOf(corrMark, "--summary").startsWith("user correction: no, that's not right"));
-    assert.equal(argOf(corrMark, "--evidence"), "no, that's not right — use the release script");
+    assert.equal(argOf(corrMark.argv, "--turn"), "u2");
+    assert.ok(argOf(corrMark.argv, "--summary").startsWith("user correction: no, that's not right"));
+    assert.equal(argOf(corrMark.argv, "--evidence"), "no, that's not right — use the release script");
 
     // Second turn with no new failures: a COMPLETED tool and a clean user
     // message — only the extract, no new marks (dedupe: both event types

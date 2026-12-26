@@ -24,7 +24,8 @@ import { appendFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 if (process.env.TIBERUS_FAKE_LOG) {
-  appendFileSync(process.env.TIBERUS_FAKE_LOG ?? "", JSON.stringify({ argv }) + "\n");
+  appendFileSync(process.env.TIBERUS_FAKE_LOG ?? "",
+    JSON.stringify({ argv, dreamDbEnv: process.env.TIBERIUS_DREAM_DB ?? null }) + "\n");
 }
 
 const skillsDir = process.env.TIBERUS_FAKE_SKILLS_DIR ?? "";

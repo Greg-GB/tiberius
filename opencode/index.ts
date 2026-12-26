@@ -383,7 +383,6 @@ export default Plugin.define({
     const opts = (ctx.options ?? {}) as Options;
     const engine = opts.engine ?? ["python3", "-m", "tiberius.cli"];
     const baseArgs = opts.db ? ["--db", opts.db] : [];
-    const env = opts.pythonpath ? { PYTHONPATH: opts.pythonpath } : undefined; // else: container's baked-in ENV PYTHONPATH
     // Per-turn (query-conditioned) injection is the default — matching the
     // Hermes provider's per-turn prefetch(), where recall tracks the question
     // rather than a session-start snapshot. injectPerTurn: false reverts to
@@ -435,6 +434,17 @@ export default Plugin.define({
           ? opts.dreamDb.replace(/\$\{?HERMES_HOME\}?/g, process.env.HERMES_HOME)
           : opts.dreamDb
         : undefined;
+    // The dream path rides the child's env (TIBERIUS_DREAM_DB — the resolution
+    // resolve_dream_db_path already honors), never a subcommand-level flag:
+    // --dream-db is a MAIN-parser option, and argparse refuses it after the
+    // verb (the flag-form call exits 2 with usage — which the mark's error
+    // path swallowed: the dream marks were silently never recorded). env stays
+    // undefined when there is nothing to override, so the children otherwise
+    // inherit the container's baked-in env untouched.
+    const envOverride: Record<string, string> = {};
+    if (opts.pythonpath) envOverride.PYTHONPATH = opts.pythonpath; // else: container's baked-in ENV PYTHONPATH
+    if (dreamDb) envOverride.TIBERIUS_DREAM_DB = dreamDb;
+    const env = Object.keys(envOverride).length > 0 ? envOverride : undefined;
     // Event types already marked per session — one mark per event type per
     // session (the skillFeedbackSent pattern; hot-reload can re-mark once,
     // bounded: the queue's UNIQUE(source, session, event, turn) key makes a
@@ -1050,8 +1060,7 @@ export default Plugin.define({
                 "--turn", turnID,
                 "--summary", summary,
                 "--evidence", evidence,
-                "--dream-db", dreamDb,
-              ], undefined, env);
+              ], undefined, env); // the dream path rides TIBERIUS_DREAM_DB in env, not a flag (see the env note)
             };
             // repeated_tool_error: >= 2 failed tool calls in the turn.
             if (!marked.has("repeated_tool_error")) {

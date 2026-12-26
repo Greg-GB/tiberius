@@ -17,6 +17,7 @@ Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPAT
   python3 -m tiberius.cli [--db PATH] list [--category C] [--min-trust T] [--since S] [--top N] [--order trust|retrieval|recent|stale]
   python3 -m tiberius.cli [--db PATH] stats
   python3 -m tiberius.cli [--db PATH] backup [--dest DIR] [--no-dream]   # consistent backup of the store + dream queue (docs/backup.md)
+  python3 -m tiberius.cli [--db PATH] backup-sweep [--dest DIR] [--interval-hours H] [--keep N] [--no-dream]   # scheduled backup: snapshot when stale + rotate (docs/backup.md)
   python3 -m tiberius.cli [--db PATH] hygiene [--limit N] [--max-words N] [--min-trust T] [--apply orphans]
   python3 -m tiberius.cli [--db PATH] checkpoint set <session> "task: …" ["decision: …" ...]   # replace (one active per session)
   python3 -m tiberius.cli [--db PATH] checkpoint show <session>
@@ -50,6 +51,11 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl  # POSIX flock — the sweep's one-at-a-time lock
+except ImportError:  # Windows has no flock: the sweep then runs unlocked
+    fcntl = None  # type: ignore[assignment]
 
 from .brief import brief
 from .drift import drift
@@ -413,6 +419,45 @@ def _sqlite_backup(src: Path, dst: Path) -> None:
         src_conn.close()
 
 
+def _perform_backup(mem_src: Path, dest_dir: Path, no_dream: bool, dream_db: str | None) -> tuple[str, list[dict]]:
+    """Take one verified snapshot of the store (+ dream queue) into dest_dir.
+
+    The shared core behind the ``backup`` verb and the ``backup-sweep``
+    schedule: online backup API per source, each copy finalized to a single
+    self-contained file and verified (PRAGMA integrity_check + content count)
+    before it is reported. Returns ``(stamp, backups)``; raises on failure —
+    the callers own the error contract."""
+    sources: list[tuple[str, Path]] = [("memory", mem_src)]
+    if not no_dream:
+        try:
+            dream_path = Path(resolve_dream_db_path(dream_db)).expanduser()
+            if dream_path.is_file():
+                sources.append(("dream", dream_path))
+        except ValueError:
+            pass  # dream queue not configured — a memory-store-only backup is still valid
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    backups = []
+    for kind, src in sources:
+        dst = dest_dir / f"{src.stem}.backup-{stamp}.db"
+        _sqlite_backup(src, dst)
+        entry: dict = {"kind": kind, "source": str(src), "backup": str(dst),
+                       "bytes": dst.stat().st_size}
+        check = sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
+        try:
+            verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
+            entry["integrity"] = "ok" if verdict == "ok" else str(verdict)
+            table = "facts" if kind == "memory" else "marks"
+            entry["table"] = table
+            entry["rows"] = check.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        finally:
+            check.close()
+        backups.append(entry)
+    return stamp, backups
+
+
 def _backup(args: argparse.Namespace) -> int:
     """Consistent backup of the memory store + dream queue (docs/backup.md).
 
@@ -428,40 +473,200 @@ def _backup(args: argparse.Namespace) -> int:
             print(json.dumps({"error": f"memory store not found: {mem_src}"}))
             return 1
 
-        sources: list[tuple[str, Path]] = [("memory", mem_src)]
-        if not args.no_dream:
-            try:
-                dream_path = Path(resolve_dream_db_path(args.dream_db)).expanduser()
-                if dream_path.is_file():
-                    sources.append(("dream", dream_path))
-            except ValueError:
-                pass  # dream queue not configured — a memory-store-only backup is still valid
-
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         dest_dir = Path(args.dest).expanduser() if args.dest else mem_src.parent
-        dest_dir.mkdir(parents=True, exist_ok=True)
-
-        backups = []
-        for kind, src in sources:
-            dst = dest_dir / f"{src.stem}.backup-{stamp}.db"
-            _sqlite_backup(src, dst)
-            entry: dict = {"kind": kind, "source": str(src), "backup": str(dst),
-                           "bytes": dst.stat().st_size}
-            check = sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
-            try:
-                verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
-                entry["integrity"] = "ok" if verdict == "ok" else str(verdict)
-                table = "facts" if kind == "memory" else "marks"
-                entry["table"] = table
-                entry["rows"] = check.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-            finally:
-                check.close()
-            backups.append(entry)
+        stamp, backups = _perform_backup(mem_src, dest_dir, args.no_dream, args.dream_db)
 
         print(json.dumps({"timestamp": stamp, "dest": str(dest_dir), "backups": backups}))
         return 0
     except (ValueError, sqlite3.Error) as exc:
         print(json.dumps({"error": str(exc)}))
+        return 1
+
+
+# --- backup-sweep: the scheduled half of the backup story (LIA-1342) ---------
+# The `backup` verb is the manual surface; the sweep is the automatic one. The
+# pi extension calls it on session start and every settle (pi/index.ts); the
+# engine owns the whole regime — dest, interval, retention — so the policy is
+# testable in this suite and travels with the code (the cursus in-gateway
+# precedent, LIA-1305: no host machinery, never fatal, the next tick retries).
+
+BACKUP_DEFAULT_INTERVAL_HOURS = 24.0
+BACKUP_DEFAULT_KEEP = 14
+_BACKUP_STAMP_FMT = "%Y%m%dT%H%M%SZ"
+
+
+def _first_present(*values):
+    for v in values:
+        if v is not None and v != "":
+            return v
+    return None
+
+
+def _backup_regime(args: argparse.Namespace, mem_src: Path) -> tuple[Path, float, int]:
+    """Resolve the backup regime: flags > env > store-adjacent pi.json > defaults.
+
+    Defaults (docs/backup.md §Scheduled regime): dest = ``<store dir>/backups``
+    — the store's own volume, which survives container rebuilds and store
+    corruption but NOT box loss (the off-box copy is the restic follow-up,
+    LIA-973); interval 24 h; keep the newest 14 snapshots per kind."""
+    cfg = _store_config(str(mem_src))
+    dest_s = _first_present(getattr(args, "dest", None),
+                            os.environ.get("TIBERIUS_BACKUP_DEST"),
+                            cfg.get("backup_dest"))
+    dest = Path(dest_s).expanduser() if dest_s else mem_src.parent / "backups"
+
+    interval_s = _first_present(getattr(args, "interval_hours", None),
+                                os.environ.get("TIBERIUS_BACKUP_INTERVAL_HOURS"),
+                                cfg.get("backup_interval_hours"))
+    try:
+        interval = max(0.0, float(interval_s))
+    except (TypeError, ValueError):
+        interval = BACKUP_DEFAULT_INTERVAL_HOURS
+
+    keep_s = _first_present(getattr(args, "keep", None),
+                            os.environ.get("TIBERIUS_BACKUP_KEEP"),
+                            cfg.get("backup_keep"))
+    try:
+        keep = max(1, int(keep_s))
+    except (TypeError, ValueError):
+        keep = BACKUP_DEFAULT_KEEP
+    return dest, interval, keep
+
+
+def _backup_files(dest: Path, stem: str) -> list[tuple[datetime, Path]]:
+    """``(snapshot time, path)`` for every ``<stem>.backup-<stamp>.db`` in dest,
+    oldest first. The filename's UTC stamp is the authority (mtime drifts with
+    copies); an unparseable name falls back to mtime rather than being ignored."""
+    out: list[tuple[datetime, Path]] = []
+    prefix = f"{stem}.backup-"
+    for p in dest.glob(f"{prefix}*.db"):
+        when: datetime | None = None
+        tail = p.name[len(prefix):-len(".db")] if p.name.endswith(".db") else ""
+        try:
+            when = datetime.strptime(tail, _BACKUP_STAMP_FMT).replace(tzinfo=timezone.utc)
+        except ValueError:
+            try:
+                when = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
+            except OSError:
+                continue
+        out.append((when, p))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _rotate_backups(dest: Path, keep: int, protect: set[Path] | None = None) -> list[str]:
+    """Keep the newest ``keep`` snapshots per kind; delete the rest (oldest
+    first). Kinds are the filename stems present in dest (``memory``, ``dream``
+    — whatever the store's own name yields), so a store named differently from
+    the convention rotates too. The snapshots just written (``protect``) are
+    never deleted, whatever the sort says. Returns the deleted file names."""
+    removed: list[str] = []
+    groups: dict[str, list[Path]] = {}
+    for p in dest.glob("*.backup-*.db"):
+        stem = p.name.split(".backup-")[0]
+        groups.setdefault(stem, []).append(p)
+    for stem, files in sorted(groups.items()):
+        if len(files) <= keep:
+            continue
+        ordered = _backup_files(dest, stem)
+        for _, p in ordered[:len(files) - keep]:
+            if protect is not None and p in protect:
+                continue
+            try:
+                p.unlink()
+                removed.append(p.name)
+            except OSError:
+                pass  # an undeletable stale snapshot is noise, not a failure
+    return removed
+
+
+def _sweep_log(dest: Path, line: str) -> None:
+    """Append one event line to ``<dest>/sweep.log`` — the regime's paper trail
+    and the sentinel a stale regime is diagnosed from (the snapshot files
+    themselves carry the age; the log says what the sweep did about it).
+    Best-effort: a log failure never fails the sweep."""
+    try:
+        stamp = datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FMT)
+        with open(dest / "sweep.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{stamp} {line}\n")
+    except OSError:
+        pass
+
+
+def _backup_sweep(args: argparse.Namespace) -> int:
+    """Scheduled backup: snapshot when stale, rotate to keep-N (docs/backup.md).
+
+    Backs up only when the newest snapshot in dest is at least ``interval``
+    hours old (or dest holds none), then rotates dest to the newest ``keep``
+    snapshots per kind. Every outcome is reported as JSON — ``swept`` true or
+    false with the reason — and the events the sweep causes are logged to
+    ``<dest>/sweep.log``. Never fatal by contract: the pi hook fire-and-forgets
+    and catches, and a failed sweep simply retries on the next tick."""
+    dest: Path | None = None
+    try:
+        mem_src = Path(_db_path(args)).expanduser()
+        if not mem_src.is_file():
+            print(json.dumps({"error": f"memory store not found: {mem_src}", "swept": False}))
+            return 1
+        dest, interval, keep = _backup_regime(args, mem_src)
+        report: dict = {"dest": str(dest), "interval_hours": interval, "keep": keep, "swept": False}
+
+        # One sweep at a time per dest: two pi instances share one store (the
+        # elected poller and its followers all load the extension). A sweep
+        # that finds the lock held reports and returns — the holder's snapshot
+        # makes the next tick see fresh. flock dies with the process, so a
+        # crashed sweep can never wedge the regime.
+        dest.mkdir(parents=True, exist_ok=True)
+        lock_fh = None
+        if fcntl is not None:
+            lock_fh = open(dest / ".sweep.lock", "a+")
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                lock_fh.close()
+                report["reason"] = "another sweep holds the lock"
+                print(json.dumps(report))
+                return 0
+        try:
+            existing = _backup_files(dest, mem_src.stem) if dest.is_dir() else []
+            age_hours: float | None = None
+            if existing:
+                age_hours = (datetime.now(timezone.utc) - existing[-1][0]).total_seconds() / 3600.0
+                report["age_hours"] = round(age_hours, 2)
+
+            if age_hours is not None and age_hours < interval:
+                report["reason"] = (f"fresh: newest snapshot is {age_hours:.1f} h old "
+                                    f"(interval {interval:g} h)")
+                print(json.dumps(report))
+                return 0
+
+            stamp, backups = _perform_backup(mem_src, dest, args.no_dream, args.dream_db)
+            written = {Path(b["backup"]) for b in backups}
+            rotated = _rotate_backups(dest, keep, protect=written)
+            detail = ", ".join(
+                f"{Path(b['backup']).name} ({b['bytes']} bytes, {b['rows']} rows, "
+                f"integrity {b['integrity']})"
+                for b in backups
+            ) or f"stamp {stamp}"
+            if rotated:
+                detail += f"; rotated={rotated}"
+            _sweep_log(dest, "swept " + detail)
+
+            report["swept"] = True
+            report["reason"] = ("no snapshot yet" if age_hours is None
+                                else f"stale: newest snapshot was {age_hours:.1f} h old")
+            report["timestamp"] = stamp
+            report["backups"] = backups
+            report["rotated"] = rotated
+            print(json.dumps(report))
+            return 0
+        finally:
+            if lock_fh is not None:
+                lock_fh.close()
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        if dest is not None and dest.is_dir():
+            _sweep_log(dest, f"failed: {exc}")
+        print(json.dumps({"error": str(exc), "swept": False}))
         return 1
 
 
@@ -577,6 +782,11 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("backup", help="consistent backup of the memory store + dream queue (SQLite online backup API; docs/backup.md)")
     s.add_argument("--dest", help="destination directory (default: the memory store's own directory)")
     s.add_argument("--no-dream", action="store_true", help="back up the memory store only (skip the dream queue)")
+    s = sub.add_parser("backup-sweep", help="scheduled backup: snapshot when the newest one is older than the interval, rotate to keep-N (docs/backup.md)")
+    s.add_argument("--dest", help="destination directory (default: $TIBERIUS_BACKUP_DEST, store pi.json backup_dest, or <store dir>/backups)")
+    s.add_argument("--interval-hours", type=float, help="snapshot when the newest one is at least this old (default: $TIBERIUS_BACKUP_INTERVAL_HOURS, store pi.json backup_interval_hours, or 24)")
+    s.add_argument("--keep", type=int, help="rotate to the newest N snapshots per kind (default: $TIBERIUS_BACKUP_KEEP, store pi.json backup_keep, or 14)")
+    s.add_argument("--no-dream", action="store_true", help="back up the memory store only (skip the dream queue)")
     s = sub.add_parser("hygiene", help="store health report: orphans, near-duplicates, oversized, low-trust (docs/hygiene.md)")
     s.add_argument("--apply", choices=["orphans"], help="the only auto-fix: prune entities with zero linked facts (not single-fact)")
     s.add_argument("--limit", type=int, default=20, help="max items per section (default: 20)")
@@ -655,6 +865,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dream(a)
     if a.cmd == "backup":
         return _backup(a)  # raw-file operation — runs before the MemoryStore opens
+    if a.cmd == "backup-sweep":
+        return _backup_sweep(a)  # raw-file operation — runs before the MemoryStore opens
     if a.cmd in ("search", "brief", "reason", "contradict", "list"):
         a.top = max(1, a.top)  # SQLite LIMIT -1 means unlimited — a negative --top must not dump the store
     store = MemoryStore(db_path=_db_path(a))

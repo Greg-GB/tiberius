@@ -165,6 +165,41 @@ function resetLog() {
   writeFileSync(LOG, "");
 }
 
+// Same log, unfiltered: the raw argv plus the dream path the child resolved
+// from env (TIBERIUS_DREAM_DB rides the child env — see index.ts: the dream
+// path is never a subcommand-level flag, argparse refuses it after the verb).
+function rawCalls(cmd?: string): { argv: string[]; dreamDbEnv: string | null }[] {
+  if (!existsSync(LOG)) return [];
+  return readFileSync(LOG, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as { argv: string[]; dreamDbEnv: string | null })
+    .filter((e) => {
+      if (!cmd) return true;
+      const i = e.argv.indexOf("--db"); // strip the --db pair like calls() does
+      const stripped = i >= 0 ? [...e.argv.slice(0, i), ...e.argv.slice(i + 2)] : e.argv;
+      return stripped[0] === cmd;
+    });
+}
+
+// The backup sweep (docs/backup.md §Scheduled regime) is fire-and-forget on
+// session start and every settle — tests asserting on call totals either wait
+// for it (until) or exclude it (nonSweep); they never race it.
+function nonSweep(): string[][] {
+  return calls().filter((a) => a[0] !== "backup-sweep");
+}
+
+// Fire-and-forget engine calls (the backup sweep) land in the log a tick
+// after the handler returns — poll for them instead of racing the child.
+async function until(pred: () => boolean, ms = 3000): Promise<void> {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out waiting for the engine call");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 // The standard wiring: fake engine + temp db.
 function wire(opts: Record<string, unknown> = {}) {
   resetLog();
@@ -417,10 +452,12 @@ test("options unset: no skill surface, no section for an empty store, no stray c
     const res = await fire(pi, "resources_discover", { type: "resources_discover", cwd: tmp, reason: "startup" }, makeCtx());
     assert.equal(res, undefined);
 
-    // session_start loads the directory handoff (docs/handoff.md): one
-    // engine call even with no skill surface.
+    // session_start loads the directory handoff (docs/handoff.md) and asks
+    // for a backup snapshot (docs/backup.md §Scheduled regime): two engine
+    // calls even with no skill surface.
     await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
     assert.deepEqual(calls("handoff"), [["handoff", "show", "--scope", tmp]]);
+    await until(() => calls("backup-sweep").length === 1);
 
     // A user run against an empty store sets no section (the search runs,
     // finds nothing, and the section stays unset).
@@ -429,9 +466,10 @@ test("options unset: no skill surface, no section for an empty store, no stray c
     assert.equal(calls("search").length, 1);
     assert.deepEqual(ev.systemPromptOptions.sections, {});
 
-    // A settled pass with no entries makes no calls.
+    // A settled pass with no entries makes no calls beyond the backup sweep.
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([]));
-    assert.equal(calls().length, 3); // the handoff load + the search + the first-run cold-store stats probe
+    await until(() => calls("backup-sweep").length === 2);
+    assert.equal(calls().length, 5); // handoff + sweep + search + cold-store stats probe + sweep
   } finally {
     cleanup();
   }
@@ -443,7 +481,8 @@ test("per-run injection: cumulative section, per-query dedupe, one-shot off", as
   const { pi, cleanup } = wire();
   try {
     await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
-    assert.equal(calls().length, 1); // the directory-handoff load (no skills → no other session-start calls)
+    await until(() => calls("backup-sweep").length === 1); // fire-and-forget: wait for it
+    assert.equal(calls().length, 2); // the handoff load + the backup sweep (no skills → nothing else)
 
     // Run 1: fresh query → search + first section.
     let ev = userRunEvent("memory preferences concise");
@@ -774,6 +813,52 @@ test("handoff: a down engine skips the load — session start survives, no block
   }
 });
 
+test("backup sweep: session_start and agent_settled ask the engine for a snapshot", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+    await until(() => calls("backup-sweep").length === 1);
+    await fire(pi, "agent_settled", { type: "agent_settled" }, ctxWithEntries([]));
+    await until(() => calls("backup-sweep").length === 2);
+    // The trigger is the whole hook contract: the regime (age gate, dest,
+    // rotation, lock) lives in the CLI — asserted by the Python suite.
+    assert.deepEqual(calls("backup-sweep"), [["backup-sweep"], ["backup-sweep"]]);
+  } finally {
+    cleanup();
+  }
+  // With a dream queue configured, its path rides the child env
+  // (TIBERIUS_DREAM_DB) so the queue joins the snapshot (the verb's design:
+  // a backup is the store + the dream queue, docs/backup.md).
+  const { pi: pi2, cleanup: cleanup2 } = wire({ dreamDb: DREAM_DB });
+  try {
+    await fire(pi2, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+    await until(() => calls("backup-sweep").length === 1);
+    assert.deepEqual(calls("backup-sweep"), [["backup-sweep"]]); // the path rides env, not the flag
+    assert.equal(rawCalls("backup-sweep")[0].dreamDbEnv, DREAM_DB);
+  } finally {
+    cleanup2();
+  }
+});
+
+test("backup sweep: a failing sweep never breaks session start, injection, or settle", async () => {
+  process.env.TIBERIUS_FAKE_FAIL = "backup-sweep";
+  const { pi, cleanup } = wire();
+  try {
+    await fire(pi, "session_start", { type: "session_start", reason: "startup" }, makeCtx());
+    await until(() => calls("backup-sweep").length === 1);
+    // The rest of the section works with the sweep down.
+    const ev = userRunEvent("memory preferences concise");
+    await fire(pi, "before_agent_start", ev, makeCtx());
+    assert.match(ev.systemPromptOptions.sections.tiberius, /\[1001\]/);
+    // Settle survives too (the delta passes run; the sweep failure is dbg-only).
+    await fire(pi, "agent_settled", { type: "agent_settled" }, ctxWithEntries([]));
+    await until(() => calls("backup-sweep").length === 2);
+  } finally {
+    delete process.env.TIBERIUS_FAKE_FAIL;
+    cleanup();
+  }
+});
+
 test("memory_handoff: ops argv, scope defaults to the session cwd", async () => {
   const { pi, cleanup } = wire();
   try {
@@ -843,11 +928,12 @@ test("skillDirs: floor on first run, per-turn search, per-run dedupe", async () 
     const searches = calls("search").filter((a) => a.includes("--category"));
     assert.deepEqual(searches.at(-1), ["search", "formatting report markdown", "--category", "skill", "--top", "3"]);
 
-    // Run 3: same skill query → no new skill search (dedupe).
-    const before = calls().length;
+    // Run 3: same skill query → no new skill search (dedupe). The backup
+    // sweep is fire-and-forget — excluded from the count, never raced.
+    const before = nonSweep().length;
     ev = userRunEvent("formatting report markdown");
     await fire(pi, "before_agent_start", ev, makeCtx());
-    assert.equal(calls().length, before);
+    assert.equal(nonSweep().length, before);
     // ...and the section is unchanged (still carries gamma).
     assert.match(ev.systemPromptOptions.sections.tiberius, /- gamma/);
   } finally {
@@ -915,10 +1001,11 @@ test("settled: skill usage feedback once per skill, failed reads excluded", asyn
     assert.equal(calls("extract").length, 1); // the user message
     assert.deepEqual(calls("feedback"), [["feedback", "1", "helpful"]]); // alpha's fact_id
 
-    // Turn 2: nothing new → no repeats.
-    const before = calls().length;
+    // Turn 2: nothing new → no repeats (the fire-and-forget backup sweep is
+    // excluded from the count — its own test covers it).
+    const before = nonSweep().length;
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries(entries));
-    assert.equal(calls().length, before);
+    assert.equal(nonSweep().length, before);
 
     // Turn 3: a FAILED beta load → no feedback for beta.
     entries = [
@@ -1036,15 +1123,20 @@ test("dreamDb: salient failures become one mark per event type per session", asy
       assert.equal(flag("--source"), "pi");
       assert.equal(flag("--session"), "sess-1");
       assert.equal(flag("--turn"), "e5"); // last entry id = the turn id
-      assert.equal(flag("--dream-db"), DREAM_DB);
+    }
+    // The dream path rides the child env (TIBERIUS_DREAM_DB), never a
+    // subcommand-level flag — argparse refuses --dream-db after the verb.
+    for (const m of rawCalls("dream")) {
+      assert.equal(m.dreamDbEnv, DREAM_DB);
     }
     const events = marks.map((m) => m[m.indexOf("--event") + 1]).sort();
     assert.deepEqual(events, ["repeated_tool_error", "user_correction"]);
 
-    // Re-settle with no new entries: no further marks (dedupe).
-    const before = calls().length;
+    // Re-settle with no new entries: no further marks (dedupe). The backup
+    // sweep is fire-and-forget — excluded from the count.
+    const before = nonSweep().length;
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries(entries));
-    assert.equal(calls().length, before);
+    assert.equal(nonSweep().length, before);
   } finally {
     cleanup();
   }

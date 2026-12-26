@@ -21,6 +21,7 @@ backup API and verifies each copy before reporting:
 | args | effect |
 |---|---|
 | `backup [--dest DIR] [--no-dream]` | consistent copy of the memory store (+ dream queue) |
+| `backup-sweep [--dest DIR] [--interval-hours H] [--keep N] [--no-dream]` | scheduled snapshot when the newest one is stale + rotate to keep-N (§Scheduled regime) |
 
 - **Online backup API** (`Connection.backup`), never a file copy: it takes a
   transactionally-consistent snapshot even while another connection holds the
@@ -51,6 +52,53 @@ Default `--dest` is the memory store's own directory; filenames are
 `<stem>.backup-<UTC stamp>.db`. An unresolvable or absent dream queue is skipped,
 not an error; a missing memory store is an error (`{"error": …}`, exit 1).
 
+## Scheduled regime (`backup-sweep`)
+
+The `backup` verb is the manual surface; `backup-sweep` is the automatic one.
+The shape follows the cursus in-gateway precedent (LIA-1305, owner decision):
+the policy lives in tested code and travels with it — no crontab, no host
+machinery, never fatal, the next tick retries.
+
+**The regime (defaults):**
+
+| knob | default | overrides (precedence: flags > env > store `pi.json` > default) |
+|---|---|---|
+| cadence | 24 h | `--interval-hours` / `TIBERIUS_BACKUP_INTERVAL_HOURS` / `backup_interval_hours` |
+| destination | `<store dir>/backups` | `--dest` / `TIBERIUS_BACKUP_DEST` / `backup_dest` |
+| retention | newest 14 per kind | `--keep` / `TIBERIUS_BACKUP_KEEP` / `backup_keep` |
+
+**The trigger:** the pi extension calls `backup-sweep` on session start and on
+every `agent_settled` (pi/index.ts) — fire-and-forget, its own deadline
+(`BACKUP_SWEEP_TIMEOUT_MS`); a failed sweep is logged and the next tick
+retries. The store only changes when an agent writes, and settle is exactly
+when writing stops, so the age gate turns an event trigger into a daily
+regime. The age check lives in the engine — one source of truth for the
+regime — so the hook stays a thin trigger. The dream path reaches the engine
+the same way — `TIBERIUS_DREAM_DB` in the child's env — so the queue rides the
+snapshot (a subcommand-level `--dream-db` flag would be refused by argparse:
+it is a main-parser option).
+
+**One sweep at a time:** two pi instances share one store (the elected poller
+and its followers all load the extension). A non-blocking `flock` on
+`<dest>/.sweep.lock` makes a concurrent sweep report and return — the holder's
+snapshot makes the next tick see fresh. flock dies with the process, so a
+crashed sweep can never wedge the regime. (Windows has no flock: the sweep
+runs unlocked there.)
+
+**The paper trail:** every sweep that causes an event appends one line to
+`<dest>/sweep.log` (`swept <file> (<bytes> bytes, <rows> rows, integrity ok)`
+or `failed: <error>`). The snapshot files carry the age themselves — the
+filename's UTC stamp is the authority, mtime the fallback for unparseable
+names. A stale sentinel (newest snapshot older than the interval while the
+agent is active) is the diagnosis surface for a wedged regime; running
+`backup-sweep` by hand reports the age and the reason either way.
+
+**What it survives:** container rebuilds (the dest sits on the store's own
+persistent volume) and store corruption (every snapshot is verified at
+creation and restores as a plain SQLite file). It does NOT survive box loss —
+the off-box copy (restic or a peer push) is the LIA-973 follow-up,
+deliberately not part of this regime.
+
 ## Restore
 
 A backup is a plain SQLite file — restoring is copying it back (or pointing
@@ -60,7 +108,8 @@ to a fresh path, then confirm the fact count (`stats`) and a sample query
 
 ## Non-goals
 
-- No scheduled or automatic backups: this is a verb, run when you want a copy.
+- No off-box copy in the regime itself: the sweep backs up to the store's own
+  volume (§Scheduled regime); the remote copy is the LIA-973 follow-up.
 - No compression or encryption: the copy is a byte-faithful SQLite file.
 - No cross-store bundling: `dream share export` is the curated, schema-versioned
   exchange between agents; `backup` is the raw, restorable snapshot of this store.
@@ -74,6 +123,13 @@ to a fresh path, then confirm the fact count (`stats`) and a sample query
 - `test_cli_backup_includes_the_dream_queue` (CLI): with a dream mark present,
   the backup carries both `memory` and `dream` entries (`marks`, `rows: 1`,
   `integrity: ok`); `--no-dream` backs up the memory store alone.
+- The sweep family (CLI): first snapshot into an empty dest, skip on a fresh
+  one, take on a stale one (the filename stamp is the age authority),
+  rotate-to-keep-N (the just-written snapshot is never rotated away), the
+  flags > env > `pi.json` > defaults precedence, a held lock yielding the sweep,
+  and the two error shapes (missing store, unwritable dest). The pi hook tests
+  assert the trigger: session start and settle ask for a snapshot, and a
+  failing sweep never breaks session start, injection, or settle.
 
 ## Implementation notes
 
@@ -81,6 +137,12 @@ to a fresh path, then confirm the fact count (`stats`) and a sample query
   resolves the sources, stamps the filenames, and verifies each copy. The verb
   is dispatched before the `MemoryStore` opens — it works on raw files and needs
   no retrieval.
+- The sweep shares the backup core: `_perform_backup` (extracted from `_backup`)
+  takes the verified snapshot; `_backup_sweep` adds the regime (`_backup_regime`),
+  the age gate (`_backup_files`), the rotation (`_rotate_backups`, grouped by
+  filename stem so a differently-named store rotates too), the lock, and the
+  log (`_sweep_log`). The pi hook is a fire-and-forget trigger — the regime
+  never lives in the extension.
 - The dream path resolves through `resolve_dream_db_path`; a `ValueError`
   (unconfigured) is caught and treated as "no dream queue", not a failure.
 - `datetime`/`timezone` are imported at module scope for the UTC stamp.
