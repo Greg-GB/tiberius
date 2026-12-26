@@ -214,6 +214,10 @@ export const INJECT_TIMEOUT_MS = 10_000;
 // killed: a hung engine must not stall the host's quit, so it gets its own,
 // short deadline too.
 export const PROMOTE_TIMEOUT_MS = 5_000;
+// The backup sweep (docs/backup.md §Scheduled regime) copies a store that can
+// be large and runs off the critical path: its own, generous deadline — a hung
+// sweep is killed at this bound and simply retries on the next tick.
+export const BACKUP_SWEEP_TIMEOUT_MS = 120_000;
 // A store with fewer facts than this is "new": on the session's first user
 // run the section carries a bootstrap note, so an empty search reads as
 // "nothing stored yet" rather than "nothing relevant".
@@ -705,7 +709,6 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   const opts = optsIn;
   const engine = opts.engine ?? ["python3", "-m", "tiberius.cli"];
   const baseArgs = opts.db ? ["--db", opts.db] : [];
-  const env = opts.pythonpath ? { PYTHONPATH: opts.pythonpath } : undefined;
   const injectPerTurn = opts.injectPerTurn ?? true;
   const injectTop = Math.max(1, opts.injectTop ?? 4);
   const injectSessionCap = Math.max(1, opts.injectSessionCap ?? 20);
@@ -721,11 +724,42 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         : opts.dreamDb
       : undefined;
 
+  // The dream path rides the child's env (TIBERIUS_DREAM_DB — the resolution
+  // resolve_dream_db_path already honors), never a subcommand-level flag:
+  // --dream-db is a MAIN-parser option, and argparse refuses it after the verb
+  // (the flag-form call exits 2 with usage — which every best-effort catch
+  // swallowed: the settle dream marks were silently never recorded, and the
+  // backup sweep's dream queue could not ride the snapshot). env stays
+  // undefined when there is nothing to override, so the children otherwise
+  // inherit the host env untouched.
+  const envOverride: Record<string, string> = {};
+  if (opts.pythonpath) envOverride.PYTHONPATH = opts.pythonpath;
+  if (dreamDb) envOverride.TIBERIUS_DREAM_DB = dreamDb;
+  const env = Object.keys(envOverride).length > 0 ? envOverride : undefined;
+
   const states = new Map<string, SessionState>();
   // Operator visibility into the best-effort paths (off by default; the
   // extension's stderr is the pi host console, where it belongs when on).
   const dbg = (msg: string, e?: unknown) => {
     if (process.env.TIBERIUS_PI_DEBUG) console.error(`[tiberius] ${msg}${e ? `: ${String(e)}` : ""}`);
+  };
+  // Scheduled backup sweep (docs/backup.md §Scheduled regime): session start
+  // and every settle ask the engine whether a snapshot is due. The engine owns
+  // the whole regime (dest/interval/keep resolve in the CLI from flags, env, or
+  // the store's pi.json), so the hook stays a thin trigger and a missed tick is
+  // harmless: the next start/settle re-checks the age. Fire-and-forget — a slow
+  // or failed sweep never holds a session or a settle.
+  const backupSweep = (): void => {
+    // The dream queue rides the snapshot when the extension knows its path
+    // (the verb's design: a backup is the store + the dream queue,
+    // docs/backup.md) — the path reaches the engine via TIBERIUS_DREAM_DB in
+    // the child's env, never a subcommand-level flag (see the env note above).
+    runEngine(engine, baseArgs, ["backup-sweep"], undefined, env, BACKUP_SWEEP_TIMEOUT_MS)
+      .then((r) => {
+        const rep = r as { swept?: boolean; error?: string } | null;
+        dbg(rep?.error ? `backup sweep error: ${rep.error}` : `backup sweep: ${rep?.swept ? "snapshotted" : "skipped (fresh)"}`);
+      })
+      .catch((e) => dbg("backup sweep failed", e));
   };
   const stateFor = (key: string): SessionState => {
     let st = states.get(key);
@@ -1292,6 +1326,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
 
   // --- session start: directory handoff load, skill-sync + trust floor -----
   pi.on("session_start", async (_event, ctx) => {
+    backupSweep(); // scheduled backup catch-up (fire-and-forget; docs/backup.md)
     const st = stateFor(sessionKey(ctx));
     // Directory handoff (docs/handoff.md): load this directory's active
     // handoff once per session — the previous session's structured state,
@@ -1454,6 +1489,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
   // best-effort and delta-scoped: a failure leaves the work for the next
   // settle, and extraction is idempotent (add dedupes on content).
   pi.on("agent_settled", async (_event, ctx) => {
+    backupSweep(); // scheduled backup check (fire-and-forget; docs/backup.md)
     const key = sessionKey(ctx);
     const st = stateFor(key);
     let entries: SessionEntry[] = [];
@@ -1542,8 +1578,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
               "--turn", turnID,
               "--summary", summary,
               "--evidence", evidence,
-              "--dream-db", dreamDb,
-            ], undefined, env);
+            ], undefined, env); // the dream path rides TIBERIUS_DREAM_DB in env, not a flag (see the env note)
             return true;
           } catch {
             return false;

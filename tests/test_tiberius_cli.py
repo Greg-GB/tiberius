@@ -740,3 +740,164 @@ def test_cli_backup_includes_the_dream_queue(tmp_path, capsys, monkeypatch):
 
     out2 = _run(capsys, "--db", db, "backup", "--no-dream")
     assert [b["kind"] for b in out2["backups"]] == ["memory"]
+
+
+# --- backup-sweep: the scheduled half of the backup story (LIA-1342) ----------
+
+def _sweep_env(monkeypatch):
+    """Keep the environment out of the sweep tests: the dream queue is not the
+    regime under test (the backup tests delenv both — same discipline), and no
+    TIBERIUS_BACKUP_* override may leak in from the host."""
+    monkeypatch.delenv("TIBERIUS_DREAM_DB", raising=False)
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    for var in ("TIBERIUS_BACKUP_DEST", "TIBERIUS_BACKUP_INTERVAL_HOURS", "TIBERIUS_BACKUP_KEEP"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_cli_backup_sweep_takes_the_first_snapshot(tmp_path, capsys, monkeypatch):
+    """An empty dest means due: the sweep takes the first snapshot, reports the
+    regime it applied, and writes the log line the regime is diagnosed from."""
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "The sweep backs up when the newest snapshot is stale.")
+    dest = tmp_path / "backups"
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert out["swept"] is True
+    assert out["reason"] == "no snapshot yet"
+    assert out["interval_hours"] == 24 and out["keep"] == 14  # the defaults
+    assert len(out["backups"]) == 1
+    assert out["backups"][0]["integrity"] == "ok" and out["backups"][0]["rows"] == 1
+    files = list(dest.glob("*.backup-*.db"))
+    assert [f.name for f in files] == [out["backups"][0]["backup"].split("/")[-1]]
+    log = (dest / "sweep.log").read_text()
+    assert log.count("swept ") == 1 and "integrity ok" in log
+
+
+def test_cli_backup_sweep_skips_a_fresh_snapshot(tmp_path, capsys, monkeypatch):
+    """A snapshot younger than the interval means skip — no second file, no log
+    line, and the report says why (the age gate is the whole regime)."""
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "A fresh snapshot means the sweep does nothing.")
+    dest = tmp_path / "backups"
+    first = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert first["swept"] is True
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert out["swept"] is False and "fresh" in out["reason"]
+    assert out["age_hours"] is not None and out["age_hours"] < 1
+    assert len(list(dest.glob("*.backup-*.db"))) == 1
+    assert (dest / "sweep.log").read_text().count("swept ") == 1
+
+
+def test_cli_backup_sweep_takes_a_stale_snapshot(tmp_path, capsys, monkeypatch):
+    """The filename stamp is the age authority: a snapshot older than the
+    interval is stale, and the sweep takes a new one beside it. The interval
+    flag moves the gate."""
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "Staleness is judged by the snapshot's stamp.")
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    (dest / "m.backup-20261220T000000Z.db").write_bytes(b"")  # six days old
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert out["swept"] is True and "stale" in out["reason"]
+    assert out["age_hours"] > 24 * 5
+    assert len(list(dest.glob("*.backup-*.db"))) == 2
+    out2 = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest),
+                "--interval-hours", "10000", "--no-dream")
+    assert out2["swept"] is False and "fresh" in out2["reason"]
+
+
+def test_cli_backup_sweep_rotates_to_keep_n(tmp_path, capsys, monkeypatch):
+    """Rotation keeps the newest N per kind: the oldest snapshots are removed,
+    the just-written one never is, and the report names what went."""
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "Rotation keeps the newest keep-N snapshots.")
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    old_stamps = ["20261201T000000Z", "20261202T000000Z", "20261203T000000Z",
+                  "20261204T000000Z", "20261205T000000Z"]
+    for st in old_stamps:
+        (dest / f"m.backup-{st}.db").write_bytes(b"")
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--keep", "2", "--no-dream")
+    assert out["swept"] is True
+    # 5 old + 1 new = 6, keep 2 -> the 4 oldest removed, oldest first.
+    assert out["rotated"] == [f"m.backup-{st}.db" for st in old_stamps[:4]]
+    survivors = sorted(p.name for p in dest.glob("*.backup-*.db"))
+    assert len(survivors) == 2
+    assert "m.backup-20261205T000000Z.db" in survivors  # the newest old one
+    assert out["backups"][0]["backup"].split("/")[-1] in survivors  # the new one
+
+
+def test_cli_backup_sweep_reads_config_and_env_over_defaults(tmp_path, capsys, monkeypatch):
+    """The regime resolves flags > env > store-adjacent pi.json > defaults:
+    pi.json keys set the regime, env beats the file, flags beat both."""
+    from datetime import datetime, timedelta, timezone
+
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")  # store-adjacent config = tmp_path/pi.json
+    _run(capsys, "--db", db, "add", "The regime's keys sit in the store's pi.json.")
+    (tmp_path / "pi.json").write_text(json.dumps(
+        {"backup_interval_hours": 1, "backup_keep": 2}))
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    two_h_ago = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y%m%dT%H%M%SZ")
+    (dest / f"m.backup-{two_h_ago}.db").write_bytes(b"")
+
+    # pi.json's 1 h interval: the 2 h snapshot is stale (the 24 h default would skip).
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert out["swept"] is True
+    assert out["interval_hours"] == 1 and out["keep"] == 2
+
+    # env beats the file: reset the stale snapshot; interval 10000 h (env) must
+    # skip it where pi.json's 1 h would have swept.
+    for f in dest.glob("*.backup-*.db"):
+        f.unlink()
+    (dest / f"m.backup-{two_h_ago}.db").write_bytes(b"")
+    monkeypatch.setenv("TIBERIUS_BACKUP_INTERVAL_HOURS", "10000")
+    out2 = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+    assert out2["swept"] is False and out2["interval_hours"] == 10000
+
+    # flags beat env: interval 0.5 h (flag) makes the 2 h snapshot stale again.
+    out3 = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest),
+                "--interval-hours", "0.5", "--no-dream")
+    assert out3["swept"] is True and out3["interval_hours"] == 0.5
+
+
+def test_cli_backup_sweep_yields_to_a_held_lock(tmp_path, capsys, monkeypatch):
+    """One sweep at a time per dest: a held lock makes the sweep report and
+    return instead of racing (two pi instances share one store). flock is
+    POSIX-only; Windows runs the sweep unlocked, so the test skips there."""
+    fcntl = pytest.importorskip("fcntl")
+    _sweep_env(monkeypatch)
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "Two instances share one store; one sweep at a time.")
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    lock = open(dest / ".sweep.lock", "a+")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(dest), "--no-dream")
+        assert out["swept"] is False and "lock" in out["reason"]
+        assert not list(dest.glob("*.backup-*.db"))  # nothing taken under the lock
+    finally:
+        lock.close()
+
+
+def test_cli_backup_sweep_reports_a_missing_store(tmp_path, capsys, monkeypatch):
+    """A missing store is the error report, never a crash — the hook's
+    fire-and-forget contract depends on the JSON shape."""
+    _sweep_env(monkeypatch)
+    out = _run(capsys, "--db", str(tmp_path / "nope.db"), "backup-sweep")
+    assert out["swept"] is False and "not found" in out["error"]
+
+
+def test_cli_backup_sweep_reports_an_unwritable_dest(tmp_path, capsys):
+    """A dest that cannot be created is an error report, never a crash."""
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "An unwritable dest reports an error.")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")  # a FILE where the dest's parent must be a dir
+    out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(blocker / "backups"), "--no-dream")
+    assert out["swept"] is False and "error" in out
