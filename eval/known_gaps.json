@@ -1,0 +1,10 @@
+[
+  {"q": "how often are credentials refreshed", "expect": [11],
+   "note": "paraphrase, zero token overlap with fact 11 ('API keys are rotated every ninety days...') — zero pool. Measures the documented semantic-discovery gap (ARCHITECTURE.md known gaps)."},
+  {"q": "where is the main SQL store hosted", "expect": [5],
+   "note": "paraphrase — 'store' false-friends to fact 18 ('session store'); the expected fact 5 ('primary database... PostgreSQL') is never returned. Paraphrase gap with a false-friend twist."},
+  {"q": "how long before old snapshots are discarded", "expect": [16],
+   "note": "paraphrase, zero token overlap with fact 16 ('nightly backups rotate every seven days') — zero pool."},
+  {"q": "how slow are queries on the search engine", "expect": [13],
+   "note": "ranking imperfection, not a discovery miss: the expected fact 13 ('Query p95 latency...') is found but ranked #2 behind fact 6. Passes @3, not @1 — cannot join the @1-strict golden gate."}
+]

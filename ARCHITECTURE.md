@@ -126,7 +126,7 @@ The one exception is noted in `search()`'s docstring and the probe docstring.
 
 The one sanctioned soft use: `search()` unbinds `ROLE_CONTENT` from the fact
 vector and scores the *approximate* content projection against the query —
-a ranking heuristic, not an exact decomposition. It works (golden 19/19)
+a ranking heuristic, not an exact decomposition. It works (golden 27/27)
 because the content term dominates the bundle; don't generalize this to
 multi-term extraction.
 
@@ -451,11 +451,15 @@ Options: `~/.tiberius/pi.json` (all keys optional) + env overrides
 - **Provider** (remaining files): import Hermes core; only run in a Hermes
   environment. Cover save_config, profile db-path handling, shutdown,
   auto-extract, and the lock rule.
-- **Golden eval** (`eval/run_eval.py`): 19 synthetic queries
+- **Golden eval** (`eval/run_eval.py`): 27 synthetic queries
   (`eval/golden.json`) over the committed synthetic fixture
   (`eval/fixture.json`, fictional 'Acme stack' — this repo is public and
-  must never contain real user memory). Baseline: recall@1 19/19,
-  recall@3 19/19. Run `python eval/run_eval.py` (fixture) or pass a DB
+  must never contain real user memory). Baseline: recall@1 27/27,
+  recall@3 27/27. The gate is @1-strict; the documented gap classes
+  (paraphrase discovery, ranking imperfection) are measured non-gating by
+  `eval/known_gaps.json` (baseline @1 0/4, @3 1/4), and every retrieval
+  experiment — adopted or rejected — is recorded in `eval/EXPERIMENTS.md`.
+  Run `python eval/run_eval.py` (fixture) or pass a DB
   path for a live store (backed up via SQLite's backup API, never mutated).
   **A retrieval change that
   moves these numbers is a regression until proven otherwise.**

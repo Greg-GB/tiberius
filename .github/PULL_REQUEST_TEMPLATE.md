@@ -13,7 +13,7 @@
 | before | | |
 | after | | |
 
-<!-- baseline: 19/19 @1, 19/19 @3 (19 golden queries). If a change is meant to move these, say which direction and why, and update eval/golden.json in this PR. -->
+<!-- baseline: 27/27 @1, 27/27 @3 (27 golden queries; the non-gating known_gaps.json baselines are @1 0/4, @3 1/4). If a change is meant to move these, say which direction and why, update eval/golden.json in this PR, and record the experiment in eval/EXPERIMENTS.md. -->
 
 ## Harness impact
 

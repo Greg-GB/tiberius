@@ -17,5 +17,13 @@
   {"q": "docker", "via": "probe", "expect": [7, 12]},
   {"q": "bob", "via": "related", "expect": [7]},
   {"q": "retrieval review", "via": "reason", "entities": ["Alice", "Search Team"], "expect": [6]},
-  {"q": "backup rotations", "expect": [16]}
+  {"q": "backup rotations", "expect": [16]},
+  {"q": "bob docker", "via": "reason", "entities": ["Bob", "Docker"], "expect": [7]},
+  {"q": "session cache redis", "via": "reason", "entities": ["Session Cache", "Redis"], "expect": [17]},
+  {"q": "Redis", "via": "probe", "expect": [17]},
+  {"q": "what runs on redis", "expect": [17]},
+  {"q": "which database engine does metrics use", "expect": [10]},
+  {"q": "does staging share the main database", "expect": [9]},
+  {"q": "what time does the nightly worker run", "expect": [3]},
+  {"q": "how many days until backups rotate", "expect": [16]}
 ]
