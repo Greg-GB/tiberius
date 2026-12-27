@@ -90,15 +90,20 @@ def _store_config(db_path: str) -> dict:
 def _retriever(store: MemoryStore, db_path: str) -> FactRetriever:
     """Build a FactRetriever with the store-local retrieval config applied.
 
-    Today the only key read is ``temporal_decay_half_life`` (days; 0 or absent
-    = decay disabled, the historical default). Anything unparseable falls back
-    to disabled rather than failing the command."""
-    raw = _store_config(db_path).get("temporal_decay_half_life", 0)
+    Keys read: ``temporal_decay_half_life`` (days; 0 or absent = decay disabled,
+    the historical default) and ``fusion`` ("blend" | "rrf" — LIA-1366 score-fusion
+    experiment). Anything unparseable falls back to the default rather than failing
+    the command."""
+    cfg = _store_config(db_path)
+    raw = cfg.get("temporal_decay_half_life", 0)
     try:
         half_life = max(0, int(raw))
     except (TypeError, ValueError):
         half_life = 0
-    return FactRetriever(store, temporal_decay_half_life=half_life)
+    fusion = cfg.get("fusion", "blend")
+    if fusion not in ("blend", "rrf"):
+        fusion = "blend"
+    return FactRetriever(store, temporal_decay_half_life=half_life, fusion=fusion)
 
 
 def _dream(args: argparse.Namespace) -> int:

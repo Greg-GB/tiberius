@@ -20,6 +20,49 @@ here too — that is how a gap gets closed.
 
 ---
 
+## 2026-12-27 — reciprocal-rank fusion vs. the weighted score blend (`fusion` knob)
+
+**What was tried.** `search` scores candidates with a hand-tuned weighted
+blend (`0.4·fts + 0.3·jaccard + 0.3·hrr`) whose three terms sit on
+incommensurable scales — and degraded mode must redistribute the weights
+(0.6/0.4/0.0) when the HRR signal cannot run. The experiment (LIA-1366): a
+`fusion` knob on `FactRetriever`. `"blend"` (default) keeps today's behavior;
+`"rrf"` ranks each signal over the candidate pool, fuses by `Σ 1/(60+rank)`,
+then applies the same `× trust` × temporal decay. RRF is unweighted and
+scale-free: a signal that drops out (no numpy, `hrr_weight=0`) simply
+contributes no term — no redistribution. Config surface: `fusion` in the
+store-adjacent `pi.json` (CLI) and the provider config; `TIBERIUS_EVAL_FUSION=rrf`
+runs this eval under rrf. Implementation: `retrieval.py::_rrf_rerank` (the
+blend path is untouched); tests `tests/test_tiberius_fusion.py` (env-agnostic,
+run in both suites).
+
+**Numbers** (committed fixture; golden gate + non-gating known gaps, after):
+
+| mode | blend (before = default) | rrf (after) |
+|---|---|---|
+| full (numpy, hrr 0.3) | 27/27 @1/@3 · gaps @1 0/4 @3 1/4 | 27/27 @1/@3 · gaps **@1 1/4** @3 1/4 |
+| hrr-off (hrr 0.0) | 27/27 @1/@3 · gaps @1 0/4 @3 1/4 | 27/27 @1/@3 · gaps @1 0/4 @3 1/4 |
+| degraded (no numpy) | 27/27 @1/@3 · gaps @1 0/4 @3 1/4 | 27/27 @1/@3 · gaps @1 0/4 @3 1/4 |
+
+Broad harvest 17/17 in every cell. The one known-gaps movement: the full-mode
+ranking imperfection (`how slow are queries on the search engine` — fact 13
+vs fact 6) ranks #2 under blend and #1 under rrf: the HRR signal's *rank*
+carries weight that its diluted cosine could not. The hrr-off/degraded rrf
+runs show the mode-agnostic property in the numbers — with HRR absent the
+fusion is structurally the same two-signal computation, and the gap stays
+where blend left it. `known_gaps.json` keeps the blend baseline (the knob
+defaults to blend).
+
+**Verdict: shipped as an opt-in knob; blend stays the default — rrf not
+adopted as the default.** Zero golden-gate regression in every cell and one
+known gap closed in full mode, but the fixture is small (27 cases), rank
+fusion discards score magnitude (rank 1 vs rank 2 differs by exactly one
+`1/(k+rank)` term), and the weights' tuning surface disappears with it. The
+knob earns its place as an experiment surface; flipping the default needs
+live-store evidence the committed fixture cannot produce.
+
+---
+
 ## 2026-12-27 — eval hardening: gap-mapped golden cases + known-gaps report
 
 **What was tried.** No retrieval change. The committed golden set (19 cases)

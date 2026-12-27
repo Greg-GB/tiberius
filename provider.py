@@ -2,7 +2,8 @@
 resolution, trust scoring, and HRR-based compositional retrieval. Original plugin by dusterbloom (PR #2351).
 Config in $HERMES_HOME/config.yaml under plugins.tiberius: db_path ($HERMES_HOME/tiberius_store.db),
 auto_extract (false), default_trust (0.5), min_trust_threshold (0.3), temporal_decay_half_life (0),
-hrr_dim (1024), hrr_weight (0.3), read_stores ([] — read-only cross-store recall)."""
+hrr_dim (1024), hrr_weight (0.3), fusion ("blend" — LIA-1366 score-fusion experiment),
+read_stores ([] — read-only cross-store recall)."""
 
 from __future__ import annotations
 
@@ -266,7 +267,8 @@ class TiberiusMemoryProvider(MemoryProvider):
         hrr_dim = int(self._config.get("hrr_dim", 1024))
         self._store = MemoryStore(db_path=db_path, default_trust=float(self._config.get("default_trust", 0.5)), hrr_dim=hrr_dim)
         self._retriever = FactRetriever(store=self._store, hrr_dim=hrr_dim, hrr_weight=float(self._config.get("hrr_weight", 0.3)),
-                                        temporal_decay_half_life=int(self._config.get("temporal_decay_half_life", 0)))
+                                        temporal_decay_half_life=int(self._config.get("temporal_decay_half_life", 0)),
+                                        fusion=self._config.get("fusion", "blend"))
         # Read-only shared stores (docs/cross-store.md): search/probe span these; writes never
         # touch them. Missing or incompatible paths are excluded with a warning — a bad
         # read_stores entry must never break the session.
@@ -289,7 +291,8 @@ class TiberiusMemoryProvider(MemoryProvider):
                 continue
             self._read_stores.append((raw_path, rs, FactRetriever(
                 store=rs, hrr_dim=hrr_dim, hrr_weight=float(self._config.get("hrr_weight", 0.3)),
-                temporal_decay_half_life=int(self._config.get("temporal_decay_half_life", 0)), telemetry=False)))
+                temporal_decay_half_life=int(self._config.get("temporal_decay_half_life", 0)),
+                fusion=self._config.get("fusion", "blend"), telemetry=False)))
         self._session_id = session_id
         # New session: skill state starts fresh (floor re-offered, seen-set and feedback
         # de-dupe cleared) — the provider instance is shared across a profile's sessions.
