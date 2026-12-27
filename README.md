@@ -44,6 +44,16 @@ before you trust it with your data.
   entities; that fix plus a golden-query eval gate is the reason the fork exists
   ([details](docs/upstream-changes.md)).
 
+**Where "local" ends.** The engine itself makes no network calls — but recall
+is *for* a model, and every adapter hands recalled facts to the calling
+harness's model context (Hermes `prefetch`, the OpenCode `context` hook, Pi's
+section injection, any CLI caller). When that model is hosted, the recalled
+content crosses to its provider: "your memory never leaves the box" is true
+of the store, not of the conversation. The egress boundary belongs to the
+harness — the same one any context-injecting memory tool has — stated here so
+no caller over-trusts the "local" label (the full statement:
+[ARCHITECTURE.md](ARCHITECTURE.md), Adapters section).
+
 ## How it works
 
 Two paths over one local SQLite file: the **write path** extracts statements
