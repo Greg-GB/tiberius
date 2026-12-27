@@ -64,3 +64,29 @@ def test_read_only_creates_no_side_effect_files(tmp_path):
     rs.close()
     # WAL leftovers from the writer are fine; the reader must create nothing new.
     assert all(name.endswith((".db-wal", ".db-shm")) for name in after - before)
+
+
+def test_read_only_legacy_store_without_project_incompatible(tmp_path):
+    """docs/project-facet.md: the gate requires the project column, so a read
+    store written by a pre-facet build raises StoreIncompatible (the caller
+    excludes it with a warning) until its writer opens it with the new build —
+    the same coordination model as every other additive column."""
+    conn = sqlite3.connect(tmp_path / "legacy.db")
+    conn.executescript(tstore._SCHEMA)  # pre-migration schema: no project column
+    conn.close()
+    with pytest.raises(tstore.StoreIncompatible):
+        tstore.MemoryStore(db_path=tmp_path / "legacy.db", read_only=True)
+
+
+def test_read_only_faceted_rows_carry_project(tmp_path):
+    """A store written by the current build reads through with the facet on
+    every row (write-time stamped, read-safe NULL)."""
+    path = tmp_path / "faceted.db"
+    s = tstore.MemoryStore(db_path=path)
+    s.add_fact("Zorbax faceted widget assembly fact", project="acme/widgets")
+    s.add_fact("Zorbax legacy widget assembly fact")
+    s.close()
+    rs = tstore.MemoryStore(db_path=path, read_only=True)
+    rows = FactRetriever(store=rs).search("zorbax widget", limit=10)
+    rs.close()
+    assert {r["project"] for r in rows} == {"acme/widgets", None}

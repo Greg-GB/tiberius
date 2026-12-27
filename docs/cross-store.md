@@ -38,7 +38,8 @@ plus one shared store) and makes the shared store a read for everyone else.
   break a session.
 - **Recall** — `search` and `probe` run the identical query (same filters:
   `category`/`categories`/`exclude_category`, `min_trust`, `since`,
-  `origin`/`exclude_origin`) against the primary store and each read store.
+  `origin`/`exclude_origin`, `project`/`exclude_project`) against the primary
+  store and each read store.
   Each store's top N (N = requested limit) is pooled, re-ranked by score,
   and truncated to N.
 - **Attribution** — when more than one store contributes, every row is

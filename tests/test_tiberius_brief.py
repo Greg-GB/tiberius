@@ -241,3 +241,19 @@ def test_brief_origin_filter_pool_and_marker(tmp_path, capsys):
     # exclude_origin drops the writer but keeps legacy NULL-origin rows
     out = _run(capsys, "--db", db, "brief", "AcmeWidget", "--exclude-origin", "cli")
     assert out["total"] == 1  # the two cli-seeded rows are out; only opencode remains here
+
+
+def test_brief_project_filter_pool_and_marker(tmp_path, capsys):
+    """docs/project-facet.md: brief filters the pool by project, and 'total'
+    describes the same filtered pool (house invariant)."""
+    db = str(tmp_path / "m.db")
+    _seed(capsys, db, n=2)  # legacy rows: no project recorded
+    _run(capsys, "--db", db, "add", "AcmeWidget crate line 9 ships to the docks on Wednesdays.",
+         "--project", "acme/widgets")
+    out = _run(capsys, "--db", db, "brief", "AcmeWidget", "--project", "acme/widgets")
+    assert out["total"] == 1
+    contents = {r["content"] for r in out["facts"]}
+    assert contents == {"AcmeWidget crate line 9 ships to the docks on Wednesdays."}
+    # exclude_project drops the project but keeps legacy NULL-project rows
+    out = _run(capsys, "--db", db, "brief", "AcmeWidget", "--exclude-project", "acme/widgets")
+    assert out["total"] == 2  # the two legacy rows remain; the acme row is out

@@ -862,6 +862,73 @@ def test_stats_by_origin_counts_with_null_bucket(tmp_path):
     store.close()
 
 
+def test_project_migration_adds_column(tmp_path):
+    """docs/project-facet.md: a pre-facet database (created with the older
+    schema) gains the project column on open; fresh databases already have it."""
+    from hermes_plugin_tiberius.store import _SCHEMA
+    db = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db)
+    conn.executescript(_SCHEMA)
+    conn.close()
+    cols = {r[1] for r in sqlite3.connect(db).execute("PRAGMA table_info(facts)").fetchall()}
+    assert "project" not in cols  # sanity: _SCHEMA predates the project-facet migration
+    store = MemoryStore(db, hrr_dim=64)
+    cols = {r[1] for r in store._conn.execute("PRAGMA table_info(facts)").fetchall()}
+    assert "project" in cols
+    store.close()
+
+
+def test_add_fact_stamps_project_and_legacy_stays_null(tmp_path):
+    """Writers stamp the project facet on add; a row written without one stays
+    NULL, and show/list rows carry the field (docs/project-facet.md)."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    legacy = store.add_fact("The relay service keeps the legacy route.")
+    faceted = store.add_fact("The relay service keeps the faceted route.", project="acme/widgets")
+    assert store.get_fact(legacy)["project"] is None
+    assert store.get_fact(faceted)["project"] == "acme/widgets"
+    listed = {r["fact_id"]: r for r in store.list_facts()}
+    assert listed[legacy]["project"] is None
+    assert listed[faceted]["project"] == "acme/widgets"
+    store.close()
+
+
+def test_add_facts_threads_project_to_every_row(tmp_path):
+    """add_batch stamps the batch-level project on every row it adds."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    res = store.add_facts(["First batched faceted row.", "Second batched faceted row."],
+                          origin="opencode", project="acme/widgets")
+    assert res["added"] == 2
+    for fid in res["fact_ids"]:
+        row = store.get_fact(fid)
+        assert row["origin"] == "opencode"
+        assert row["project"] == "acme/widgets"
+    store.close()
+
+
+def test_stats_by_project_counts_with_null_bucket(tmp_path):
+    """stats reports the per-project breakdown; legacy rows count under 'null'."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    store.add_fact("Stats row with no project recorded.")
+    store.add_fact("Stats row in acme one.", project="acme/widgets")
+    store.add_fact("Stats row in acme two.", project="acme/widgets")
+    store.add_fact("Stats row in zeta.", project="zeta/dock")
+    assert store.stats()["by_project"] == {"null": 1, "acme/widgets": 2, "zeta/dock": 1}
+    store.close()
+
+
+def test_merge_keeps_the_survivors_project(tmp_path):
+    """merge folds content/entities/tags/trust but not the facet: the survivor
+    keeps its own project (the from row is deleted, facet and all) — the same
+    discipline as origin."""
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=64)
+    into = store.add_fact("The AcmeWidget service listens on the faceted port.", project="acme/widgets")
+    frm = store.add_fact("The ZetaCorp yard stores the relay spares.", project="zeta/dock")
+    out = store.merge_fact(frm, into)
+    assert out["fact_id"] == into
+    assert out["project"] == "acme/widgets"
+    store.close()
+
+
 def _entities_of(store, fact_id):
     return {r[0] for r in store._conn.execute(
         "SELECT entity_id FROM fact_entities WHERE fact_id = ?", (fact_id,)).fetchall()}

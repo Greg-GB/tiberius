@@ -66,6 +66,7 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
           since: str | None = None,
           categories: list[str] | None = None, exclude_category: str | None = None,
           origin: str | None = None, exclude_origin: str | None = None,
+          project: str | None = None, exclude_project: str | None = None,
           skills: int = 2, stale_after_days: int = 0) -> dict:
     """Token-budgeted context pack for a query: search ∪ probe → dedupe →
     floor → tiered rank → budget fill → optional skill lane.
@@ -79,10 +80,12 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
     the window, not the whole store."""
     pool = ret.search(query, category=category, min_trust=min_trust, limit=top, since=since,
                       categories=categories, exclude_category=exclude_category,
-                      origin=origin, exclude_origin=exclude_origin)
+                      origin=origin, exclude_origin=exclude_origin,
+                      project=project, exclude_project=exclude_project)
     total = ret.match_count(query, category=category, min_trust=min_trust, since=since,
                             categories=categories, exclude_category=exclude_category,
-                            origin=origin, exclude_origin=exclude_origin)
+                            origin=origin, exclude_origin=exclude_origin,
+                            project=project, exclude_project=exclude_project)
     # Checkpoint and handoff facts are session state, not durable knowledge: they
     # are read via checkpoint show / handoff show, never injected by a pack
     # (docs/checkpoint.md, docs/handoff.md). The subtraction keeps 'total'
@@ -93,7 +96,8 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
     for _cat in _session_state:
         total -= ret.match_count(query, category=_cat, min_trust=min_trust, since=since,
                                  categories=categories, exclude_category=exclude_category,
-                                 origin=origin, exclude_origin=exclude_origin)
+                                 origin=origin, exclude_origin=exclude_origin,
+                                 project=project, exclude_project=exclude_project)
     pool_ids = {f["fact_id"] for f in pool}
 
     with store._lock:  # shared-connection rule: the entities scan touches the connection directly
@@ -102,7 +106,8 @@ def brief(query: str, ret: FactRetriever, store: MemoryStore, *,
     entity_only: list[dict] = []
     seen_entity: set[int] = set()
     for entity in entities:
-        for f in ret.probe(entity, category=category, limit=top, origin=origin, exclude_origin=exclude_origin):
+        for f in ret.probe(entity, category=category, limit=top, origin=origin, exclude_origin=exclude_origin,
+                           project=project, exclude_project=exclude_project):
             if f.get("category") in ("checkpoint", "handoff"):
                 # Session state is never injected by a pack (docs/checkpoint.md,
                 # docs/handoff.md) — same rule as the pool tier above. ponytail:

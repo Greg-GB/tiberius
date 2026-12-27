@@ -34,7 +34,7 @@ FACT_STORE_SCHEMA = {
     "description": (
         "Deep structured memory with algebraic reasoning. Use alongside the memory tool — memory for always-on "
         "context, fact_store for deep recall and compositional queries.\n\nACTIONS (simple → powerful):\n"
-        "• add — Store a fact the user would expect you to remember. When a near-identical existing fact exists it is returned as possible_duplicates with a note — remove the older one if it's a true duplicate.\n• search — Keyword lookup ('editor config', 'deploy process'). 'search'/'brief' also take 'categories' (IN list) and 'exclude_category' to filter the candidate pool — e.g. drop 'skill' facts that dilute generic queries. 'origin'/'exclude_origin' filter by writer (which profile:session, cli, skill-sync or opencode wrote a fact); every recall action accepts them. With read_stores configured, 'search' and 'probe' also span those read-only shared stores (rows from more than one store carry a 'store' tag; writes always hit the primary store).\n"
+        "• add — Store a fact the user would expect you to remember. When a near-identical existing fact exists it is returned as possible_duplicates with a note — remove the older one if it's a true duplicate.\n• search — Keyword lookup ('editor config', 'deploy process'). 'search'/'brief' also take 'categories' (IN list) and 'exclude_category' to filter the candidate pool — e.g. drop 'skill' facts that dilute generic queries. 'origin'/'exclude_origin' filter by writer (which profile:session, cli, skill-sync or opencode wrote a fact); every recall action accepts them. 'project'/'exclude_project' filter by project facet (which project the caller was working on when it wrote the fact; legacy rows have none). With read_stores configured, 'search' and 'probe' also span those read-only shared stores (rows from more than one store carry a 'store' tag; writes always hit the primary store).\n"
         "• probe — Entity recall: ALL facts about a person/thing. Pass several via the 'entities' param for the union (facts about ANY of them); 'reason' is the ALL-of-them shape.\n• related — What connects to an entity? Structural adjacency.\n"
         "• brief — One-call context pack for a task: search + entity probe, token-budgeted (whole facts only, "
         "default 300) with a window marker (how many more matches exist). Use it when starting a task instead of "
@@ -83,7 +83,7 @@ FACT_STORE_SCHEMA = {
                                                "tags": {"type": "string"}},
                                             "required": ["content"]}]},
                       "description": "Facts to add in one call (action 'add_batch'): strings or objects with content (plus optional category, tags). Validated up front, committed per item; a bad item errors with its index and nothing executes (docs/batch.md). For 'checkpoint'/'handoff' op 'set': 1-8 short handoff lines, one string each (task/decision/state/next)."},
-            "project": {"type": "string", "description": "Project name for 'drift' (its plan facts are the 'plan'-tagged facts that name it)."},
+            "project": {"type": "string", "description": "Project name for 'drift' (its plan facts are the 'plan'-tagged facts that name it). Recall actions ('search'/'probe'/'brief'): project-facet filter — only facts of this project (docs/project-facet.md); the facet is set at write time ('add'/'add_batch' record the caller's project when it provides one), never inferred at read time."},
             "budget": {"type": "integer", "description": "'brief'/'drift': token budget for the pack (default: 300)."},
             "support": {"type": "number", "description": "'drift': min overlap coefficient for a state fact to count as a plan-claim echo (default: 0.15)."},
             "entity": {"type": "string", "description": "Entity name for 'probe'/'related'. 'probe' also accepts several names via 'entities' (union: any)."},
@@ -100,6 +100,8 @@ FACT_STORE_SCHEMA = {
                        "description": "Writer tag for recall actions ('search'/'probe'/'brief'/'related'/'reason'/'list'): only facts written by this origin (e.g. a profile:session tag, 'cli', 'skill-sync', 'opencode')."},
             "exclude_origin": {"type": "string",
                                "description": "Drop facts written by this origin from recall results; legacy rows with no recorded origin are kept."},
+            "exclude_project": {"type": "string",
+                                "description": "'search'/'probe'/'brief': drop facts of this project from recall results; legacy rows with no recorded project are kept."},
             "session": {"type": "string", "description": "'checkpoint' (required): the session id the checkpoint belongs to (e.g. the harness session id)."},
             "scope": {"type": "string", "description": "'handoff' (optional): the handoff scope — a working directory. Defaults to this process's working directory; pass it explicitly when the harness runs elsewhere (docs/handoff.md)."},
             "op": {"type": "string", "enum": ["set", "show", "clear"],
@@ -502,7 +504,8 @@ class TiberiusMemoryProvider(MemoryProvider):
         kw = dict(category=a.get("category"), min_trust=float(a.get("min_trust", self._min_trust)),
                   limit=_limit(a), since=a.get("since"),
                   categories=a.get("categories"), exclude_category=a.get("exclude_category"),
-                  origin=a.get("origin"), exclude_origin=a.get("exclude_origin"))
+                  origin=a.get("origin"), exclude_origin=a.get("exclude_origin"),
+                  project=a.get("project"), exclude_project=a.get("exclude_project"))
         per = [(None, self._retriever.search(a["query"], **kw))]
         for name, _rs, ret in self._read_stores:
             per.append((name, ret.search(a["query"], **kw)))
@@ -528,16 +531,18 @@ class TiberiusMemoryProvider(MemoryProvider):
         configured, the probe spans the read-only shared stores too (docs/cross-store.md)."""
         names = a.get("entities") or a["entity"]
         per = [(None, self._retriever.probe(names, category=a.get("category"), limit=_limit(a),
-                                            origin=a.get("origin"), exclude_origin=a.get("exclude_origin")))]
+                                            origin=a.get("origin"), exclude_origin=a.get("exclude_origin"),
+                                            project=a.get("project"), exclude_project=a.get("exclude_project")))]
         for name, _rs, ret in self._read_stores:
             per.append((name, ret.probe(names, category=a.get("category"), limit=_limit(a),
-                                        origin=a.get("origin"), exclude_origin=a.get("exclude_origin"))))
+                                        origin=a.get("origin"), exclude_origin=a.get("exclude_origin"),
+                                        project=a.get("project"), exclude_project=a.get("exclude_project"))))
         return _results(self._merged(per, _limit(a)))
 
     def _add(self, a: dict) -> str:
         """'add': store the fact and report near-duplicate candidates (report-only — the caller removes if it agrees)."""
         fid = self._store.add_fact(a["content"], category=a.get("category", "general"), tags=a.get("tags", ""),
-                                   origin=self._origin())
+                                   origin=self._origin(), project=a.get("project"))
         out: dict = {"fact_id": fid}
         dups = self._retriever.find_duplicates(a["content"], fid)
         if dups:  # supplemental field: omitted when empty, note when present (see ARCHITECTURE.md)
@@ -619,7 +624,7 @@ class TiberiusMemoryProvider(MemoryProvider):
         if not isinstance(facts, list) or not facts:
             return tool_error("add_batch requires a non-empty 'facts' list (strings or {content, category?, tags?} objects)")
         try:
-            return json.dumps(self._store.add_facts(facts, origin=self._origin()))
+            return json.dumps(self._store.add_facts(facts, origin=self._origin(), project=a.get("project")))
         except ValueError as e:
             return tool_error(str(e))
 

@@ -795,6 +795,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--exclude-category", help="drop one category from the candidate pool")
     s.add_argument("--origin", help="only facts written by this origin (writer tag)")
     s.add_argument("--exclude-origin", help="drop facts written by this origin (legacy NULL-origin rows kept)")
+    s.add_argument("--project", help="only facts of this project (docs/project-facet.md)")
+    s.add_argument("--exclude-project", help="drop facts of this project (legacy NULL-project rows kept)")
     s.add_argument("--min-trust", type=float, default=0.3)
     s.add_argument("--since", help="only facts created at or after: ISO (YYYY-MM-DD[ HH:MM:SS] UTC) or relative (30m/2h/7d/2w)")
     s.add_argument("--no-filler-gate", action="store_true",
@@ -811,6 +813,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--exclude-category", help="drop one category from the search pool")
     s.add_argument("--origin", help="only facts written by this origin (writer tag)")
     s.add_argument("--exclude-origin", help="drop facts written by this origin (legacy NULL-origin rows kept)")
+    s.add_argument("--project", help="only facts of this project (docs/project-facet.md)")
+    s.add_argument("--exclude-project", help="drop facts of this project (legacy NULL-project rows kept)")
     s.add_argument("--min-trust", type=float, default=0.3, help="min trust for the search pool (default 0.3)")
     s.add_argument("--since", help="window the search pool to facts created at or after: ISO (YYYY-MM-DD[ HH:MM:SS] UTC) or relative (30m/2h/7d/2w)")
     s.add_argument("--skills", type=int, default=2, help="max skill-lane entries (default 2)")
@@ -848,8 +852,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--category", default="general")
     s.add_argument("--tags", default="")
     s.add_argument("--origin", default="cli", help="writer tag recorded on the row (default: cli)")
+    s.add_argument("--project", help="project facet recorded on the row (docs/project-facet.md); set at write time, never inferred at read time")
     s = sub.add_parser("add-batch", help="store many facts from a JSON array on stdin (strings or {content, category?, tags?} objects)")
     s.add_argument("--origin", default="cli", help="writer tag stamped on every row the batch adds (default: cli)")
+    s.add_argument("--project", help="project facet stamped on every row the batch adds (docs/project-facet.md)")
     s = sub.add_parser("feedback", help="train trust: fact_id + helpful|unhelpful (fact_id may be a comma list: 5,6,7)")
     s.add_argument("fact_id", help="fact id, or comma-separated ids for a batch (5 or 5,6,7)")
     s.add_argument("action", choices=["helpful", "unhelpful"])
@@ -923,6 +929,7 @@ def main(argv: list[str] | None = None) -> int:
     hp.add_argument("--scope", help=SCOPE_HELP)
     s = sub.add_parser("extract", help="regex-extract facts from a JSON message list on stdin")
     s.add_argument("--origin", default="cli", help="writer tag recorded on extracted rows (default: cli)")
+    s.add_argument("--project", help="project facet stamped on extracted rows (docs/project-facet.md)")
     s.add_argument("--broad", action="store_true",
                    help="also extract broad sentence-initial declaratives; written below the recall "
                         "floor (docs/auto-extract.md) and promoted by feedback")
@@ -1012,7 +1019,9 @@ def main(argv: list[str] | None = None) -> int:
                                    top=a.top, category=a.category, min_trust=a.min_trust,
                                    since=a.since, categories=a.categories,
                                    exclude_category=a.exclude_category, origin=a.origin,
-                                   exclude_origin=a.exclude_origin, skills=a.skills,
+                                   exclude_origin=a.exclude_origin,
+                                   project=a.project, exclude_project=a.exclude_project,
+                                   skills=a.skills,
                                    stale_after_days=_stale_after)))
             return 0
         if a.cmd == "drift":
@@ -1026,10 +1035,12 @@ def main(argv: list[str] | None = None) -> int:
             gated = gate and is_filler_message(a.query)
             rows = ret.search(a.query, category=a.category, min_trust=a.min_trust, limit=a.top, since=a.since,
                               categories=a.categories, exclude_category=a.exclude_category,
-                              origin=a.origin, exclude_origin=a.exclude_origin, filler_gate=gate)
+                              origin=a.origin, exclude_origin=a.exclude_origin,
+                              project=a.project, exclude_project=a.exclude_project, filler_gate=gate)
             total = 0 if gated else ret.match_count(a.query, category=a.category, min_trust=a.min_trust, since=a.since,
                                                     categories=a.categories, exclude_category=a.exclude_category,
-                                                    origin=a.origin, exclude_origin=a.exclude_origin)
+                                                    origin=a.origin, exclude_origin=a.exclude_origin,
+                                                    project=a.project, exclude_project=a.exclude_project)
             if gated:  # supplemental field: omitted when not gated, note when present (see ARCHITECTURE.md)
                 a._filler_gated = True
             else:
@@ -1052,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "contradict":
             rows = ret.contradict(category=a.category, threshold=a.threshold, limit=a.top)
         elif a.cmd == "add":
-            new_id = store.add_fact(a.content, category=a.category, tags=a.tags, origin=a.origin)
+            new_id = store.add_fact(a.content, category=a.category, tags=a.tags, origin=a.origin, project=a.project)
             out: dict = {"fact_id": new_id}
             dups = ret.find_duplicates(a.content, new_id)
             if dups:  # supplemental field: omitted when empty, note when present (see ARCHITECTURE.md)
@@ -1065,7 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
             items = json.loads(sys.stdin.read())
             if not isinstance(items, list) or not items:
                 raise ValueError("add-batch expects a non-empty JSON array on stdin")
-            print(json.dumps(store.add_facts(items, origin=a.origin)))
+            print(json.dumps(store.add_facts(items, origin=a.origin, project=a.project)))
             return 0
         elif a.cmd == "feedback":
             ids = [int(x) for x in str(a.fact_id).split(",") if x.strip()]
@@ -1186,7 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
                         # Broad rows carry their own provenance suffix so stats can report
                         # how much of the store is unvalidated auto-extraction (docs/auto-extract.md).
                         origin = f"{a.origin}-broad" if trust == BROAD_TRUST else a.origin
-                        store.add_fact(statement, category=category, origin=origin, trust=trust)
+                        store.add_fact(statement, category=category, origin=origin, trust=trust, project=a.project)
                         added += 1
                     except Exception:
                         pass  # UNIQUE content collision or similar — extraction is best-effort

@@ -276,6 +276,14 @@ Provenance (`docs/provenance.md`): every fact records its writer in
 `--origin` / `--exclude-origin` (the exclude is NULL-safe — it keeps legacy
 rows); write commands take `--origin` (default `cli`); `stats` reports the
 per-origin breakdown and `show`/`list` rows carry the field.
+Project facet (`docs/project-facet.md`): `facts.project` records which
+project the caller was working on when it wrote the fact — set at write time
+by the caller (CLI `--project`; the adapters resolve the session directory's
+git `owner/name`, basename fallback), never inferred at read time; legacy
+rows are `NULL`. `search`/`brief` take `project` / `exclude_project`
+(NULL-safe exclude) and cross-store pooling honors them; `stats` reports
+`by_project`; `merge` keeps the survivor's project. Distinct from `drift`'s
+positional `project` (an entity name — a recall target, not the facet).
 Merge (`docs/merge.md`): `store.merge_fact(from, into)` folds one fact into
 another in one transaction — the survivor's content gets the from's
 appended (newline-joined), trust is the max, entities and tags are the
