@@ -26,7 +26,7 @@ layer for local-model agents in exactly that workflow, so the project
 is its own testbed: the local models that build it are the ones that
 run on it. The whole codebase is small enough to read in one sitting,
 and every push is gated in CI by the core test suite, the plugin unit
-tests, and a 19-query golden recall eval. But it will store **your
+tests, and a 27-query golden recall eval. But it will store **your
 personal memory**: read the code and verify the parts you rely on
 before you trust it with your data.
 
@@ -91,7 +91,7 @@ The code map (deep dive: [ARCHITECTURE.md](ARCHITECTURE.md)):
 | `cli.py` | generic JSON entrypoint for every other harness → [docs/cli.md](docs/cli.md) |
 | `opencode/` | native OpenCode V2 plugin → [docs/opencode.md](docs/opencode.md) |
 | `pi/` | native Pi extension → [docs/pi.md](docs/pi.md) |
-| `eval/` | golden-query recall harness (19 queries, CI-gated) |
+| `eval/` | golden-query recall harness (27 queries, CI-gated) |
 
 ## What's changed vs upstream (highlights)
 
@@ -99,7 +99,7 @@ The code map (deep dive: [ARCHITECTURE.md](ARCHITECTURE.md)):
 - **Standalone core**: no harness dependencies; stdlib-only fallbacks, numpy optional.
 - **Harness adapters with operation parity**: the same recall, write, feedback, and handoff surface on Hermes, OpenCode, Pi, and the CLI ([full tool reference](docs/tools.md)).
 - **A memory engine with a feedback loop**: trust scores trained by helpful/unhelpful ratings, provenance on every write, staleness annotation, hygiene and contradiction scans, opt-in offline [dreaming](docs/dreaming.md) consolidation.
-- **Quality gates**: core test suite + a 19-query golden recall eval that any retrieval change must not regress (baseline recall@1 19/19, recall@3 19/19).
+- **Quality gates**: core test suite + a 27-query golden recall eval that any retrieval change must not regress (baseline recall@1 27/27, recall@3 27/27).
 
 Full list, feature by feature: [docs/upstream-changes.md](docs/upstream-changes.md).
 
@@ -305,19 +305,20 @@ Optional:
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) — the one rule that matters: retrieval
-changes must not regress the golden eval (fixture baseline recall@1 19/19,
-recall@3 19/19). AI coding agents: [AGENTS.md](AGENTS.md). Security policy:
+changes must not regress the golden eval (fixture baseline recall@1 27/27,
+recall@3 27/27). AI coding agents: [AGENTS.md](AGENTS.md). Security policy:
 [SECURITY.md](SECURITY.md).
 
 ## Development
 
 ```bash
 python -m pytest -q            # core suite — Python 3.11+ and pytest, nothing else
-python eval/run_eval.py        # golden recall eval — must stay at 19/19 @1 and @3
+python eval/run_eval.py        # golden recall eval — must stay at 27/27 @1 and @3
 ```
 
-Run the eval with a Python that has numpy — without it, `probe`/`related`/
-`reason` fall back to keyword search and the baseline shifts to 18/19. Pass a
+Run the eval with a Python that has numpy for the full and hrr-off modes;
+without numpy the script runs the degraded mode (FTS + Jaccard, no HRR) —
+the committed baseline is 27/27 in every mode. Pass a
 DB path to eval against your own live store. Provider tests need a Hermes
 environment ([CONTRIBUTING.md](CONTRIBUTING.md) explains the CI gap). The
 fixture is synthetic data owned by this repo — never edited to chase a
