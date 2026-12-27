@@ -313,7 +313,14 @@ actionable without outside knowledge; (3) a line in the **tool schema descriptio
 and in `skills/tiberius-usage` — the schema is the only contract text every agent
 reads. The bar a supplemental field must clear: the caller can act on it **at the
 moment of the response** (write-time signals like dedupe pass; read-time needs
-belong in pull tools — related/probe/list).
+belong in pull tools — related/probe/list). `search`'s `note` is the read-side
+counterpart that clears the same bar: hits carry a ready-to-run follow-up
+(`show <id>` for the full row with entity links, `probe "<entity>"` for
+structural recall), and empty or filler-gated results carry retry advice
+(rephrase in the store's words, `entities` lists names, drop `--since` to widen
+the window, or `probe`/`reason` when the query names a resolvable entity) —
+pointers to pull tools, never pulled content. No new telemetry: zero-pool misses
+are already counted in `query_misses` (docs/query-misses.md).
 
 **OpenCode (`opencode/index.ts`).** Native V2 plugin; every operation shells
 out to `cli.py` (the core never runs inside the node process).

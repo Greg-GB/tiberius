@@ -472,14 +472,17 @@ export default Plugin.define({
     ctx.tool.transform((e) => {
       e.add({
         name: "memory_search",
-        description: "Search long-term local memory (facts about the user, the environment, projects, decisions, preferences). Call it before answering anything about the environment, the project, or user preferences, and before starting work a past decision may affect. Conversation context is not a substitute — stored facts may not be in it.",
+        description: "Search long-term local memory (facts about the user, the environment, projects, decisions, preferences). Call it before answering anything about the environment, the project, or user preferences, and before starting work a past decision may affect. Conversation context is not a substitute — stored facts may not be in it. The response carries a one-line \"note\" when there is a follow-up to act on (hits) or a retry suggestion (no matches) — act on it at the moment of the response.",
         input: { type: "object", properties: { query: { type: "string", description: "Keywords for the fact you need" }, top: { type: "integer", description: "Max results (default 5)" }, since: { type: "string", description: "Only facts created at or after: ISO date (UTC) or relative (30m/2h/7d/2w)" }, categories: { type: "array", items: { type: "string" }, description: "Category IN list (takes precedence over a single category), e.g. [\"user_pref\", \"project\"]" }, exclude_category: { type: "string", description: "One category to drop from results (e.g. 'skill')" } }, required: ["query"] },
         execute: async (input: any) => {
           const sinceArgs = input.since ? ["--since", String(input.since)] : [];
           const catArgs = Array.isArray(input.categories) && input.categories.length ? ["--categories", ...input.categories.map(String)] : [];
           const exArgs = input.exclude_category ? ["--exclude-category", String(input.exclude_category)] : [];
           const r = await callEngine(engine, baseArgs, ["search", String(input.query), ...catArgs, ...exArgs, ...sinceArgs, "--top", String(input.top ?? 5)], undefined, env);
-          return { content: JSON.stringify((r?.results ?? []).map((f) => ({ id: f.fact_id, content: f.content, category: f.category, trust: f.trust_score }))) };
+          const rows = (r?.results ?? []).map((f) => ({ id: f.fact_id, content: f.content, category: f.category, trust: f.trust_score }));
+          // supplemental pass-through: the engine's one-line follow-up/retry note rides when
+          // present, omitted when empty (the ARCHITECTURE.md supplemental-output pattern)
+          return { content: JSON.stringify(r?.note ? { results: rows, note: r.note } : rows) };
         },
       });
       e.add({

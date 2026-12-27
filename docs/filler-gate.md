@@ -71,7 +71,8 @@ never fails recall.
   the search runs, returns what it returns).
 - CLI `search` gains `--no-filler-gate`. When the gate fires, the response
   carries the supplemental trio (omitted-when-empty pattern): `filler_gated:
-  true` + a one-line `note` naming the bypass. `results`/`count`/`total` stay
+  true` + a one-line `note` naming the bypass and the retry path (rephrase
+  with the content words). `results`/`count`/`total` stay
   shaped as always (empty), so callers need no special-casing.
 - `stats()` gains `filler: {"skips_7d": N}` — always present, 0-shaped when no
   gated search has run.

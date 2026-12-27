@@ -36,6 +36,14 @@ projects, and tools. Nothing leaves the machine.
   session's context.
 - **When in doubt, search**: one local call (~200ms). A miss is cheaper than
   an answer that contradicts a stored decision.
+- **Search answers come with a next step** — every `search` response carries a
+  one-line `note` (supplemental output, ARCHITECTURE.md): on hits, a
+  ready-to-run follow-up (`show <id>` for the full row with entity links,
+  `probe "<entity>"` for structural recall beyond the lexical match); on empty
+  or filler-gated results, retry advice — rephrase in the store's words
+  (`entities` lists names), drop `--since` to widen the window, or
+  `probe`/`reason` when the query names a known entity. The CLI's
+  `search --compact` prints one triage line per hit instead of full rows.
 - **A marked memory block is a window, not the whole.** When prefetched facts
   carry a `(5 of N match — …)` header, more stored facts match the same query —
   search it before answering definitively.
