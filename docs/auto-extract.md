@@ -107,7 +107,9 @@ Off by default, per surface:
   dream queue: route broad candidates as a new `dream mark` event
   (`extract_candidate`, extending `dream.py`'s closed `EVENTS` set) for the
   offline dream pass to judge with a model before any write. Phase 2 — only
-  if the trust-penalized write proves noisy.
+  if the trust-penalized write proves noisy. Where a future LLM pass finds
+  its raw source to re-run over (and why the store deliberately keeps none)
+  is decided in [docs/raw-retention.md](raw-retention.md).
 - **Not a replacement for explicit writes.** `memory_add` remains the
   primary path; extraction is the opportunistic complement.
 
