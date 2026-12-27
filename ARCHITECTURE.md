@@ -271,7 +271,7 @@ the README carries the same boundary for end users.
 **CLI (`cli.py`).** The subprocess surface. DB resolution: `--db` >
 `$TIBERIUS_DB` > `~/.tiberius/memory.db`. Commands: search/brief/drift/probe/
 show/entities/related/reason/contradict/add/add-batch/feedback/remove/update/
-supersede/merge/list/stats/checkpoint/handoff/extract/hygiene/reextract/skill-sync/dream (the
+supersede/merge/list/stats/checkpoint/handoff/extract/hygiene/reextract/skill-sync/backup/backup-sweep/distill/dream (the
 `dream` group: mark/list/done/prune/target — the mark queue lives in its own
 file, `--dream-db` > `$TIBERIUS_DREAM_DB` > `$HERMES_HOME/dream.db`,
 `docs/dreaming.md` — plus `share export/import`, the agent-to-agent bundle
@@ -301,6 +301,15 @@ rows are `NULL`. `search`/`brief` take `project` / `exclude_project`
 (NULL-safe exclude) and cross-store pooling honors them; `stats` reports
 `by_project`; `merge` keeps the survivor's project. Distinct from `drift`'s
 positional `project` (an entity name — a recall target, not the facet).
+Backup (`docs/backup.md`): `backup` is the manual surface — a consistent,
+integrity-verified snapshot of the store + dream queue (SQLite backup API; the
+live store is never mutated); `backup-sweep` is the scheduled one — the engine
+owns the whole regime (dest `<store dir>/backups`, 24 h interval, keep-14
+retention, `.sweep.lock` one-at-a-time), the Pi extension triggers it on
+session start and every settled turn, fire-and-forget. Distill
+(`docs/distill.md`): `distill` mines a board's done-notes into the store —
+user-invoked only, transport-only (the caller supplies the board URL + token
+file).
 Merge (`docs/merge.md`): `store.merge_fact(from, into)` folds one fact into
 another in one transaction — the survivor's content gets the from's
 appended (newline-joined), trust is the max, entities and tags are the
@@ -444,8 +453,9 @@ out to `cli.py` (the core never runs inside the node process).
 per-run section injection (the model quoted back the injected `tiberius`
 section verbatim, sourced from a real CLI search over a real store), and
 graceful degradation with a missing engine observed end-to-end. Directory
-handoff surfacing + checkpoint promotion (2026-12-17) are unit-verified
-only — no pi host was available for live verification.
+handoff surfacing + checkpoint promotion (2026-12-17) and the backup-sweep
+hook (2026-12-26) are unit-verified only — no pi host was available for live
+verification.
 
 The same operation surface as the OpenCode plugin (19 tools, `--origin pi`
 on writes), plus: skill catalog (same `skillDirs`/`skillsTop`/`skillsFloor`

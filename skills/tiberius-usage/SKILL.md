@@ -192,6 +192,11 @@ projects, and tools. Nothing leaves the machine.
   `update` / `remove`; the only auto-fix is the CLI `hygiene --apply
   orphans` (entities with zero linked facts). Single-fact entities are
   young, not debt.
+- **Distill a board on request.** When the user asks for a board's
+  done-notes to become memory, `distill` mines them — the evidence corpus
+  becomes recallable project facts. User-invoked only (no hook, no schedule);
+  the user supplies the board URL + token file; `--report` prints the harvest
+  metrics (`docs/distill.md`).
 
 ## Feedback — train the store
 

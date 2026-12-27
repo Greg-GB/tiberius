@@ -126,6 +126,8 @@ Full list, feature by feature: [docs/upstream-changes.md](docs/upstream-changes.
 | Skill catalog (opt-in) | ✓ | ✓ | ✓ + native discovery | via `skill-sync` |
 | Dream marks (opt-in) | via CLI | ✓ auto | ✓ auto | ✓ |
 | Store maintenance (hygiene / contradict) | ✓ | — | — | ✓ |
+| Store backup (`backup` / `backup-sweep`) | — | — | ✓ auto | ✓ |
+| Board distill (`distill`, user-invoked) | — | — | — | ✓ |
 | Dream share export/import | — | — | — | ✓ |
 | Cross-store recall (`read_stores`, opt-in) | ✓ | — | — | — |
 
@@ -173,7 +175,7 @@ Full setup, options, uninstall: [docs/opencode.md](docs/opencode.md).
 ### Pi (native extension)
 
 ```bash
-pi install git:github.com/Greg-GB/tiberius@v0.13.1   # pi ≥ 1.7, one command
+pi install git:github.com/Greg-GB/tiberius@v0.14.0   # pi ≥ 1.7, one command
 ```
 
 Full setup (incl. the manual clone path), options, uninstall:

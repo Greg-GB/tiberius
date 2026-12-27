@@ -1,6 +1,6 @@
 # Raw retention: lossy extraction vs. an opt-in raw-turn archive
 
-Status: **unreleased** — one standalone doc per branch (no roadmap index).
+Status: **shipped** — v0.14.0 (2026-12-27). One standalone doc per branch (no roadmap index).
 This is a decision doc: no code ships with it; the posture decision lands at
 PR review.
 

@@ -6,15 +6,16 @@ inside the node process, and nothing crosses the network. **Runtime-verified aga
 live pi 1.7.0**: tool registration, per-run section injection, and extraction were
 observed working end-to-end (the model quoted back the injected `tiberius` section
 verbatim, sourced from a real CLI search over a real store). Directory handoff
-surfacing + checkpoint promotion (2026-12-17) are unit-verified only — no pi host
-was available for live verification.
+surfacing + checkpoint promotion (2026-12-17) and the backup-sweep hook
+(2026-12-26) are unit-verified only — no pi host was available for live
+verification.
 
 ## Install
 
 **One command** (pi ≥ 1.7) — install as a [Pi package](https://github.com/earendil-works/pi/blob/main/docs/packages.md) straight from git:
 
 ```bash
-pi install git:github.com/Greg-GB/tiberius@v0.8.0
+pi install git:github.com/Greg-GB/tiberius@v0.14.0
 ```
 
 Pi fetches the repo, installs the extension's runtime dependency (typebox), and registers the extension in `~/.pi/agent/settings.json` — no manual clone, no settings edit. Pin a version tag for stability, or `@main` to track the latest. The Python engine is a separate matter either way: the extension shells out to `python3 -m tiberius.cli`, so the host needs an importable `tiberius` (a clone, or `pip install 'hermes-plugin-tiberius @ git+https://github.com/Greg-GB/tiberius'`) with the [`pythonpath` option](#options) below pointing at it.
@@ -126,6 +127,12 @@ Set `TIBERIUS_PI_DEBUG=1` to have the extension log its best-effort paths
   (`docs/auto-extract.md`). The same pass records skill-usage
   feedback (`feedback <id> helpful`, once per skill per session) and — with
   `dreamDb` set — dream marks for salient failures.
+- **Backup sweep**: on `session_start` and every settled turn the extension
+  fires `backup-sweep` (fire-and-forget, own deadline); the engine owns the
+  whole regime — dest (`<store dir>/backups`), 24 h interval, keep-14
+  retention, `.sweep.lock` one-at-a-time — so the hook stays a thin trigger.
+  A failed sweep is logged and the next tick retries. Manual surface:
+  `tiberius backup` (`docs/backup.md`).
 - **Dreaming** (with `dreamDb` set): salient failures are marked
   automatically at settle into the dream queue (no in-session agent action),
   the bundled `skills/pi/tiberius-dreaming` skill (add `skills/pi/` to
