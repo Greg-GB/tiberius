@@ -18,7 +18,9 @@ mutated, and a WAL-mode copy that skipped un-checkpointed transactions is imposs
 **search** — recall@1/@3 over `golden.json` (27 cases: search, probe, related,
 reason; includes the gap-mapped classes — multi-entity `reason` intersection,
 alias-resolved `reason`/probe/search via the AKA path, and multi-match
-disambiguation where the expected fact is not the top lexical match).
+disambiguation with strong lexical competition: the expected fact is the #1
+lexical match under both FTS5 and Jaccard, and the pure not-top-hit class in
+this fixture is a known-gaps case, non-gating under the @1-strict gate).
 `expect[0]` is the fact you want at #1; other acceptable IDs follow.
 The script reports whichever modes are runnable on the current python; all three
 score 27/27 on the committed fixture:
