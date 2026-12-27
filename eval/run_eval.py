@@ -24,6 +24,11 @@ Two sections:
           the shorter fact 6. An earlier SQLite version broke it the other
           way — the source of the historical 18/19 warning in #66.) The
           script reports whichever modes are runnable on the current python.
+          TIBERIUS_EVAL_FUSION=rrf reruns the same modes under reciprocal-rank
+          fusion (LIA-1366 experiment; blend stays the default). Under rrf the
+          hrr-off/degraded modes drop the HRR term from the fusion with no
+          weight redistribution — that is the experiment's mode-agnostic
+          property, not a config difference.
   broad   exact-harvest check over broad_golden.json: each message must yield
           exactly the listed [statement, category] pairs (empty for negatives).
 
@@ -58,6 +63,9 @@ for name in ("holographic", "store", "retrieval"):
     mod = iu.module_from_spec(spec); sys.modules[f"tiberius_eval.{name}"] = mod; spec.loader.exec_module(mod)
 MemoryStore = sys.modules["tiberius_eval.store"].MemoryStore
 FactRetriever = sys.modules["tiberius_eval.retrieval"].FactRetriever
+# Score-fusion knob for experiments (LIA-1366): "blend" (default, the committed
+# baseline) or "rrf". Record rrf runs in eval/EXPERIMENTS.md.
+FUSION = os.environ.get("TIBERIUS_EVAL_FUSION", "blend")
 extract_statements = sys.modules["tiberius_eval.store"].extract_statements
 
 def run_case(r, case):
@@ -169,12 +177,12 @@ def main():
 
     n = len(cases)  # committed fixture = 27 cases; a custom golden file sets its own bar
     if has_numpy:
-        print("== search (full, hrr_weight=0.3) ==")
-        r_full = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.3)
+        print(f"== search (full, hrr_weight=0.3, fusion={FUSION}) ==")
+        r_full = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.3, fusion=FUSION)
         f1, f3, ffail = run_search_cases(r_full, cases)
         run_known_gap_cases(r_full, kg_cases, "full")
-        print("\n== search (hrr-off, hrr_weight=0.0) ==")
-        r_off = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.0)
+        print(f"\n== search (hrr-off, hrr_weight=0.0, fusion={FUSION}) ==")
+        r_off = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.0, fusion=FUSION)
         o1, o3, offail = run_search_cases(r_off, cases)
         run_known_gap_cases(r_off, kg_cases, "hrr-off")
         baseline_fail = f1 < n or o1 < n  # committed fixture: 27/27 in both modes
@@ -183,10 +191,12 @@ def main():
         # 0.6/0.4/0.0 (FTS + Jaccard); probe/related/reason degrade to keyword
         # search. Baseline on the current fixture: 27/27 (the 'alice' probe
         # near-tie breaks cleanly under SQLite 3.46; an earlier SQLite broke it
-        # the other way — the historical 18/19 warning from #66).
+        # the other way — the historical 18/19 warning from #66). Under
+        # fusion=rrf there is no redistribution: the HRR term is simply absent
+        # from the fusion (LIA-1366's mode-agnostic property).
         print("WARNING: numpy not importable — running search in degraded mode (FTS + Jaccard, no HRR).")
-        print("== search (degraded, no numpy) ==")
-        r_fb = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024))
+        print(f"== search (degraded, no numpy, fusion={FUSION}) ==")
+        r_fb = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), fusion=FUSION)
         f1, f3, ffail = run_search_cases(r_fb, cases)
         run_known_gap_cases(r_fb, kg_cases, "degraded")
         baseline_fail = f1 < n

@@ -1,5 +1,7 @@
 """Hybrid keyword/BM25 retrieval for the memory store: FTS5 candidates reranked with
-Jaccard similarity and HRR vector similarity, trust-weighted (ported from KIK memory_agent.py)."""
+Jaccard similarity and HRR vector similarity, trust-weighted (ported from KIK memory_agent.py).
+The three signals fuse by weighted blend (default) or reciprocal-rank fusion (fusion="rrf",
+LIA-1366 — scale-free, no weight redistribution when a signal drops out)."""
 
 from __future__ import annotations
 
@@ -17,6 +19,9 @@ from . import holographic as hrr
 from .store import _parse_since
 
 _FACT_COLUMNS = "fact_id, content, category, tags, trust_score, retrieval_count, helpful_count, created_at, updated_at"
+# Reciprocal-rank fusion constant (LIA-1366, fusion="rrf" only): the standard RRF k,
+# flattening rank gaps so a candidate at rank 1 isn't catastrophically better than rank 2.
+_RRF_K = 60
 _ROLE_ENTITY, _ROLE_CONTENT = hrr.ROLE_ENTITY, hrr.ROLE_CONTENT
 _PUNCT = ".,;:!?\"'()[]{}#@<>"
 _FTS_OPERATORS = str.maketrans("", "", '"()*^:-+')
@@ -85,7 +90,7 @@ class FactRetriever:
 
     def __init__(self, store: MemoryStore, temporal_decay_half_life: int = 0,  # days, 0 = disabled
                  fts_weight: float = 0.4, jaccard_weight: float = 0.3, hrr_weight: float = 0.3,
-                 hrr_dim: int | None = None, telemetry: bool = True):
+                 hrr_dim: int | None = None, telemetry: bool = True, fusion: str = "blend"):
         self.store, self.half_life = store, temporal_decay_half_life
         # Telemetry (pool recording + retrieval-count updates) is primary-store only:
         # read-only shared stores (docs/cross-store.md) must not be written by recall.
@@ -93,10 +98,21 @@ class FactRetriever:
         # place where the combination could be made.
         self.telemetry = telemetry and not store.read_only
         self.hrr_dim = hrr_dim if hrr_dim is not None else store.hrr_dim  # store dim is the truth for existing blobs
-        if hrr_weight > 0 and not hrr._HAS_NUMPY:  # redistribute weights without numpy
+        # Score fusion (LIA-1366): "blend" (default) is the historical weighted score
+        # blend; "rrf" fuses per-signal ranks (scale-free — see _rrf_rerank). The knob
+        # defaults to today's blend: zero behavior change unless a config opts in.
+        if fusion not in ("blend", "rrf"):
+            raise ValueError(f"unknown fusion mode: {fusion!r} (expected 'blend' or 'rrf')")
+        self.fusion = fusion
+        if fusion == "blend" and hrr_weight > 0 and not hrr._HAS_NUMPY:  # redistribute weights without numpy
             fts_weight, jaccard_weight, hrr_weight = 0.6, 0.4, 0.0
         self.fts_weight, self.jaccard_weight, self.hrr_weight = fts_weight, jaccard_weight, hrr_weight
-        self._role_content = hrr.encode_atom(hrr.ROLE_CONTENT, self.hrr_dim) if self.hrr_weight > 0 else None
+        # The HRR term contributes only when it can actually be computed (numpy present
+        # and weight set). blend relies on the redistribution above to force it off;
+        # rrf keeps the weights as given and simply leaves the signal out of the fusion
+        # when this is False — no redistribution needed (the mode-agnostic property).
+        self._hrr_active = self.hrr_weight > 0 and hrr._HAS_NUMPY
+        self._role_content = hrr.encode_atom(hrr.ROLE_CONTENT, self.hrr_dim) if self._hrr_active else None
         self._last_pool = 0  # set by _search_impl before the _search wrapper records telemetry
         self._last_fallback = False  # set by the recall entry points (fallback-counter.md)
         self._last_query = None  # set by the _search wrapper; zero-pool miss log (docs/query-misses.md)
@@ -301,8 +317,9 @@ class FactRetriever:
                 exclude_origin: str | None = None,
                 project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         with self.store._lock:  # retriever reads must not interleave with a store writer on the shared connection
-            """FTS5 candidates (limit*3) → Jaccard + HRR rerank → trust weighting → optional temporal decay
-            0.5^(age_days / half_life). Returns fact dicts with 'score', sorted desc."""
+            """FTS5 candidates (limit*3) → Jaccard + HRR rerank (fused by weighted blend, or by
+            reciprocal-rank fusion when fusion="rrf" — LIA-1366) → trust weighting → optional
+            temporal decay 0.5^(age_days / half_life). Returns fact dicts with 'score', sorted desc."""
             # Discovery passes — candidate generation only. Ranking still scores the ORIGINAL
             # query (Jaccard + HRR), and the prefix fallback fires only when the exact pass
             # found nothing, so a working candidate set is never diluted.
@@ -322,29 +339,71 @@ class FactRetriever:
             # the daily telemetry row counts (docs/pool-counters.md).
             self._last_pool = len(candidates)
             query_tokens = self._tokenize(query)
-            # Query vector is loop-invariant; encode lazily on the first candidate that carries an HRR vector
-            # so stores whose hrr_vector was never backfilled don't pay for it.
-            query_vec = None
-            for fact in candidates:
-                jaccard = self._jaccard_similarity(query_tokens, self._tokenize(fact["content"]) | self._tokenize(fact.get("tags", "")))
-                hrr_sim = 0.5  # neutral
-                if self.hrr_weight > 0 and fact.get("hrr_vector"):
-                    fact_vec = self._phases(fact["hrr_vector"])
-                    if fact_vec is not None:
-                        if query_vec is None:
-                            query_vec = hrr.encode_text(query, self.hrr_dim)
-                        # Compare the query to the fact's content component (unbind the ROLE_CONTENT binding) —
-                        # same convention as probe(). Against the full role-structured vector the HRR term is
-                        # systematically diluted by entity-role components a bare query can never share.
-                        hrr_sim = _shift(hrr.similarity(query_vec, hrr.unbind(fact_vec, self._role_content)))
-                relevance = self.fts_weight * fact.get("fts_rank", 0.0) + self.jaccard_weight * jaccard + self.hrr_weight * hrr_sim
-                fact["score"] = relevance * fact["trust_score"]
-                if self.half_life > 0:
-                    fact["score"] *= self._temporal_decay(fact.get("updated_at") or fact.get("created_at"))
+            if self.fusion == "rrf":
+                self._rrf_rerank(candidates, query, query_tokens)
+            else:
+                # Query vector is loop-invariant; encode lazily on the first candidate that carries an HRR vector
+                # so stores whose hrr_vector was never backfilled don't pay for it.
+                query_vec = None
+                for fact in candidates:
+                    jaccard = self._jaccard_similarity(query_tokens, self._tokenize(fact["content"]) | self._tokenize(fact.get("tags", "")))
+                    hrr_sim = 0.5  # neutral
+                    if self.hrr_weight > 0 and fact.get("hrr_vector"):
+                        fact_vec = self._phases(fact["hrr_vector"])
+                        if fact_vec is not None:
+                            if query_vec is None:
+                                query_vec = hrr.encode_text(query, self.hrr_dim)
+                            # Compare the query to the fact's content component (unbind the ROLE_CONTENT binding) —
+                            # same convention as probe(). Against the full role-structured vector the HRR term is
+                            # systematically diluted by entity-role components a bare query can never share.
+                            hrr_sim = _shift(hrr.similarity(query_vec, hrr.unbind(fact_vec, self._role_content)))
+                    relevance = self.fts_weight * fact.get("fts_rank", 0.0) + self.jaccard_weight * jaccard + self.hrr_weight * hrr_sim
+                    fact["score"] = relevance * fact["trust_score"]
+                    if self.half_life > 0:
+                        fact["score"] *= self._temporal_decay(fact.get("updated_at") or fact.get("created_at"))
             results = sorted(candidates, key=lambda x: x["score"], reverse=True)[:limit]
             for fact in results:
                 fact.pop("hrr_vector", None)  # callers expect JSON-serializable dicts
             return results
+
+    def _rrf_rerank(self, candidates: list, query: str, query_tokens: list) -> None:
+        """Reciprocal-rank fusion (LIA-1366): rank each signal over the candidate pool, fuse by
+        sum of 1/(k+rank), then trust × decay — the same post-multiplication blend applies.
+        Scale-free by construction: the three signal scales (normalized FTS rank, token Jaccard,
+        HRR cosine) never meet, so there is nothing to normalize and no weight redistribution
+        when a signal drops out — an inactive signal simply contributes no term. Unweighted:
+        fts/jaccard/hrr_weight are blend-mode knobs; hrr_weight > 0 still gates whether the HRR
+        signal participates at all. Facts without an HRR vector get the same neutral 0.5 the
+        blend uses, so the two modes differ only in aggregation. Sets fact["score"] in place."""
+        signals = [
+            [f.get("fts_rank", 0.0) for f in candidates],
+            [self._jaccard_similarity(query_tokens, self._tokenize(f["content"]) | self._tokenize(f.get("tags", "")))
+             for f in candidates],
+        ]
+        if self._hrr_active:
+            hrr_vals = [0.5] * len(candidates)  # neutral where no vector — same convention as blend
+            query_vec = None  # lazy, loop-invariant (see the blend path)
+            for i, fact in enumerate(candidates):
+                if fact.get("hrr_vector"):
+                    fact_vec = self._phases(fact["hrr_vector"])
+                    if fact_vec is not None:
+                        if query_vec is None:
+                            query_vec = hrr.encode_text(query, self.hrr_dim)
+                        # Same content-component comparison convention as the blend path and probe()
+                        # (unbind ROLE_CONTENT; the role-structured vector dilutes a bare query's term).
+                        hrr_vals[i] = _shift(hrr.similarity(query_vec, hrr.unbind(fact_vec, self._role_content)))
+            signals.append(hrr_vals)
+        fused = [0.0] * len(candidates)
+        for vals in signals:
+            # Rank descending by signal value; ties keep candidate order (FTS rank order) —
+            # sorted() is stable and stable under reverse=True.
+            order = sorted(range(len(candidates)), key=vals.__getitem__, reverse=True)
+            for rank, i in enumerate(order, 1):
+                fused[i] += 1.0 / (_RRF_K + rank)
+        for fact, score in zip(candidates, fused):
+            fact["score"] = score * fact["trust_score"]
+            if self.half_life > 0:
+                fact["score"] *= self._temporal_decay(fact.get("updated_at") or fact.get("created_at"))
 
     def _recorded(self, results: list) -> list:
         """Record returned facts as retrievals (retrieval_count) and pass them through unchanged."""

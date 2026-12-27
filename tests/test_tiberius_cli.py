@@ -35,6 +35,26 @@ def test_cli_search_reports_total_pool(tmp_path, capsys):
     assert "total" not in out
 
 
+def test_cli_search_fusion_config_from_store_adjacent_pi_json(tmp_path, capsys):
+    """The fusion knob (LIA-1366) is a store-adjacent pi.json key: "rrf" opts
+    in, anything unrecognized falls back to blend rather than failing the
+    command. The two modes score with different formulas, so the score gap
+    proves the config reached the retriever — and the fallback scores exactly
+    as blend does."""
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "The database is PostgreSQL 16 with streaming replication.")
+    _run(capsys, "--db", db, "add", "The deploy pipeline uses GitHub Actions for CI.")
+    (tmp_path / "pi.json").write_text(json.dumps({"fusion": "blend"}))
+    blend = _run(capsys, "--db", db, "search", "replication")["results"][0]
+    (tmp_path / "pi.json").write_text(json.dumps({"fusion": "rrf"}))
+    rrf = _run(capsys, "--db", db, "search", "replication")["results"][0]
+    assert blend["content"].startswith("The database") and rrf["content"] == blend["content"]
+    assert blend["score"] != rrf["score"]  # different fusion, different score formula
+    (tmp_path / "pi.json").write_text(json.dumps({"fusion": "bogus"}))
+    fallback = _run(capsys, "--db", db, "search", "replication")["results"][0]
+    assert fallback["score"] == blend["score"]  # unrecognized → blend; the command never fails
+
+
 def test_cli_show_roundtrip(tmp_path, capsys):
     """show: one fact by id — full row plus entities; BLOBs never leak into CLI output."""
     db = str(tmp_path / "s.db")
