@@ -14,7 +14,7 @@ not a quality score). Shape your file like eval/golden.json: a list of
 only), "expect": [fact_id, ...]} — fact IDs from YOUR store.
 
 Two sections:
-  search  recall@1/@3 over golden.json. Three modes, each 19/19 on the
+  search  recall@1/@3 over golden.json. Three modes, each 27/27 on the
           committed fixture:
             full            numpy present, hrr_weight=0.3
             hrr-off         numpy present, hrr_weight=0.0
@@ -26,6 +26,14 @@ Two sections:
           script reports whichever modes are runnable on the current python.
   broad   exact-harvest check over broad_golden.json: each message must yield
           exactly the listed [statement, category] pairs (empty for negatives).
+
+Known gaps: eval/known_gaps.json holds non-gating cases for the documented
+gap classes (paraphrase discovery, ranking imperfection) — run_eval.py prints
+their measured behavior in every mode but never fails on them. The golden gate
+is @1-strict (baseline_fail = f1 < n), so a case that passes @3 but not @1
+cannot join golden.json; it lives in known_gaps.json as a measured baseline.
+Retrieval experiments (adopted or rejected) are recorded in
+eval/EXPERIMENTS.md — record every one, including the dead ends.
 
 Add queries to golden.json as they come up in real use; keep expect[0] = the fact
 you want #1, other acceptable IDs after it. A FAIL line is either a regression or
@@ -85,6 +93,32 @@ def run_search_cases(r, cases):
     print(f"recall@1 {hits1}/{n}   recall@3 {hits3}/{n}")
     return hits1, hits3, failures
 
+def run_known_gap_cases(r, cases, label):
+    """Non-gating report for the documented gap classes (eval/known_gaps.json):
+    measured behavior of queries the golden gate deliberately does not hold
+    retrieval to (paraphrase discovery, ranking imperfection). Prints per-case
+    results and a summary; NEVER affects the exit code — this is a ruler for
+    the gaps, not a gate. When a change moves one of these numbers, record it
+    in eval/EXPERIMENTS.md."""
+    if not cases:
+        return
+    print(f"\n== known gaps ({label}, non-gating) ==")
+    hits1 = hits3 = 0
+    for case in cases:
+        via, q = case.get("via", "search"), case["q"]
+        res = run_case(r, case)
+        ids = [f["fact_id"] for f in res]
+        top = ids[0] if ids else None
+        h1, h3 = top == case["expect"][0], any(e in ids[:3] for e in case["expect"])
+        hits1 += h1; hits3 += h3
+        mark = "ok  " if h1 else ("~   " if h3 else "MISS")
+        print(f"{mark} [{via:<7}] {q[:42]!r:45} -> {top} (want {case['expect'][0]})")
+        if case.get("note"):
+            print(f"       {case['note']}")
+    n = len(cases)
+    print(f"known gaps ({label}): @1 {hits1}/{n}  @3 {hits3}/{n}"
+          "  (non-gating baseline — see eval/EXPERIMENTS.md)")
+
 def run_broad_cases():
     cases = json.load(open(os.path.join(HERE, "broad_golden.json")))
     hits = 0
@@ -125,25 +159,36 @@ def main():
     s = open_store(tmp)
     cases = json.load(open(golden_path()))
 
-    n = len(cases)  # committed fixture = 19 cases; a custom golden file sets its own bar
+    # Known-gaps report: committed-fixture runs only — the gap queries reference
+    # fixture fact ids, so they do not apply to a live store or custom golden file.
+    kg_cases = []
+    if len(sys.argv) == 1:
+        kg_path = os.path.join(HERE, "known_gaps.json")
+        if os.path.exists(kg_path):
+            kg_cases = json.load(open(kg_path))
+
+    n = len(cases)  # committed fixture = 27 cases; a custom golden file sets its own bar
     if has_numpy:
         print("== search (full, hrr_weight=0.3) ==")
         r_full = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.3)
         f1, f3, ffail = run_search_cases(r_full, cases)
+        run_known_gap_cases(r_full, kg_cases, "full")
         print("\n== search (hrr-off, hrr_weight=0.0) ==")
         r_off = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), hrr_weight=0.0)
         o1, o3, offail = run_search_cases(r_off, cases)
-        baseline_fail = f1 < n or o1 < n  # committed fixture: 19/19 in both modes
+        run_known_gap_cases(r_off, kg_cases, "hrr-off")
+        baseline_fail = f1 < n or o1 < n  # committed fixture: 27/27 in both modes
     else:
         # Without numpy the HRR term is off and weights auto-redistribute to
         # 0.6/0.4/0.0 (FTS + Jaccard); probe/related/reason degrade to keyword
-        # search. Baseline on the current fixture: 19/19 (the 'alice' probe
+        # search. Baseline on the current fixture: 27/27 (the 'alice' probe
         # near-tie breaks cleanly under SQLite 3.46; an earlier SQLite broke it
         # the other way — the historical 18/19 warning from #66).
         print("WARNING: numpy not importable — running search in degraded mode (FTS + Jaccard, no HRR).")
         print("== search (degraded, no numpy) ==")
         r_fb = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024))
         f1, f3, ffail = run_search_cases(r_fb, cases)
+        run_known_gap_cases(r_fb, kg_cases, "degraded")
         baseline_fail = f1 < n
 
     print("\n== broad extract ==")
