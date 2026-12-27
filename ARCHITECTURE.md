@@ -341,9 +341,12 @@ moment of the response** (write-time signals like dedupe pass; read-time needs
 belong in pull tools — related/probe/list). `search`'s `note` is the read-side
 counterpart that clears the same bar: hits carry a ready-to-run follow-up
 (`show <id>` for the full row with entity links, `probe "<entity>"` for
-structural recall), and empty or filler-gated results carry retry advice
-(rephrase in the store's words, `entities` lists names, drop `--since` to widen
-the window, or `probe`/`reason` when the query names a resolvable entity) —
+structural recall), and the two miss shapes carry different retry advice —
+empty results the full vocabulary (rephrase in the store's words, `entities`
+lists names, drop `--since` to widen the window, or `probe`/`reason` when the
+query names a resolvable entity), filler-gated results only the bypass
+(`--no-filler-gate`) plus the rephrase hint (a gated query is pure filler by
+construction — it names no entity, and `--since` is not why it missed) — all
 pointers to pull tools, never pulled content. No new telemetry: zero-pool misses
 are already counted in `query_misses` (docs/query-misses.md).
 
