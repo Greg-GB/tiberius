@@ -523,7 +523,9 @@ the release workflow publishes on `vX.Y.Z` tags.
 ## Known gaps (deliberate, with ceilings)
 
 - Regex entity/statement extraction: English, static stoplists, greedy AKA
-  ceiling — upgrade path is an LLM pass (marked in code).
+  ceiling — upgrade path is an LLM pass (marked in code); the raw-source
+  posture for such a pass (harness-side retention, no in-store archive) is
+  decided in `docs/raw-retention.md`.
 - `search` discovery is still token-based. Alias expansion + the prefix
   fallback close the name and inflection gaps, but a true paraphrase with
   zero word-family overlap still returns nothing: HRR vectors are built from
