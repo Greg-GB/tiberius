@@ -11,10 +11,11 @@
  *
  * Run: npm test  (node --test with type stripping; Node >= 22.6)
  */
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -1041,7 +1042,9 @@ test("settled: extraction delta (new user messages only, idempotent across settl
   try {
     const e1 = userEntry("e1", "I prefer concise answers for this project");
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
-    assert.deepEqual(calls("extract"), [["extract", "--origin", "pi"]]);
+    // The session cwd is stamped as the project facet (docs/project-facet.md);
+    // the test tmpdir is not a checkout, so the basename stands.
+    assert.deepEqual(calls("extract"), [["extract", "--origin", "pi", "--project", basename(tmp)]]);
 
     // Same entry again (re-settle, no new content): no second extract.
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
@@ -1061,7 +1064,7 @@ test("settled: broadExtract adds --broad to the extract call (off by default)", 
   try {
     const e1 = userEntry("e1", "The auth service is the one that handles JWT signing");
     await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, ctxWithEntries([e1]));
-    assert.deepEqual(calls("extract"), [["extract", "--origin", "pi", "--broad"]]);
+    assert.deepEqual(calls("extract"), [["extract", "--origin", "pi", "--broad", "--project", basename(tmp)]]);
   } finally {
     cleanup();
   }
@@ -1214,7 +1217,9 @@ test("memory_add / memory_supersede: --origin pi is stamped", async () => {
   try {
     const add = pi.tools.find((t: any) => t.name === "memory_add");
     await add.execute("c1", { content: "the user prefers tabs", category: "user_pref" }, undefined, undefined, makeCtx());
-    assert.deepEqual(calls("add").at(-1), ["add", "the user prefers tabs", "--category", "user_pref", "--origin", "pi"]);
+    // The session cwd is stamped as the project facet (docs/project-facet.md);
+    // the test tmpdir is not a checkout, so the basename stands.
+    assert.deepEqual(calls("add").at(-1), ["add", "the user prefers tabs", "--category", "user_pref", "--origin", "pi", "--project", basename(tmp)]);
 
     const sup = pi.tools.find((t: any) => t.name === "memory_supersede");
     await sup.execute("c2", { fact_id: 1001, content: "the user now prefers spaces" }, undefined, undefined, makeCtx());
@@ -1222,8 +1227,45 @@ test("memory_add / memory_supersede: --origin pi is stamped", async () => {
 
     const batch = pi.tools.find((t: any) => t.name === "memory_add_batch");
     const r = await batch.execute("c3", { facts: ["fact one", "fact two"] }, undefined, undefined, makeCtx());
-    assert.deepEqual(calls("add-batch").at(-1), ["add-batch", "--origin", "pi"]);
+    assert.deepEqual(calls("add-batch").at(-1), ["add-batch", "--origin", "pi", "--project", basename(tmp)]);
     assert.equal(JSON.parse(r.content[0].text).added, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test("project facet: --project from the session cwd — git remote owner/name, none without a cwd", async () => {
+  const { pi, cleanup } = wire();
+  try {
+    // A checkout with an origin remote: the facet is the remote's owner/name
+    // (https form here; the SSH form is covered by the opencode suite's twin
+    // test). Write-time only — reads never infer the facet (docs/project-facet.md).
+    const repo = mkdtempSync(join(tmpdir(), "tiberius-pi-facet-"));
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    const repoCtx = makeCtx();
+    repoCtx.cwd = repo;
+
+    const add = pi.tools.find((t: any) => t.name === "memory_add");
+    await add.execute("c1", { content: "a faceted fact" }, undefined, undefined, repoCtx);
+    assert.deepEqual(calls("add").at(-1), ["add", "a faceted fact", "--origin", "pi", "--project", "acme/widgets"]);
+
+    const batch = pi.tools.find((t: any) => t.name === "memory_add_batch");
+    await batch.execute("c2", { facts: ["faceted batch one"] }, undefined, undefined, repoCtx);
+    assert.deepEqual(calls("add-batch").at(-1), ["add-batch", "--origin", "pi", "--project", "acme/widgets"]);
+
+    // The settled-turn extract stamps the facet too.
+    const e1 = userEntry("e1", "the faceted extraction fact");
+    const extCtx = ctxWithEntries([e1]);
+    extCtx.cwd = repo;
+    await fire(pi, "agent_settled", { type: "agent_settled", aborted: false }, extCtx);
+    assert.deepEqual(calls("extract").at(-1), ["extract", "--origin", "pi", "--project", "acme/widgets"]);
+
+    // No cwd: the write carries no facet.
+    const bareCtx = makeCtx();
+    bareCtx.cwd = "";
+    await add.execute("c3", { content: "an unfaceted fact" }, undefined, undefined, bareCtx);
+    assert.deepEqual(calls("add").at(-1), ["add", "an unfaceted fact", "--origin", "pi"]);
   } finally {
     cleanup();
   }

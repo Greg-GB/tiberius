@@ -118,6 +118,7 @@ class FactRetriever:
                since: str | None = None, categories: list[str] | None = None,
                exclude_category: str | None = None, origin: str | None = None,
                exclude_origin: str | None = None, filler_gate: bool = True,
+               project: str | None = None, exclude_project: str | None = None,
                _fallback: bool = False) -> list[dict]:
         """Public keyword search: _search plus retrieval recording. probe/related/reason fallbacks
         call _search directly so each recall counts its returned facts exactly once.
@@ -127,6 +128,8 @@ class FactRetriever:
         precedence over the singular category (docs/search-categories.md).
         origin includes only one writer's rows; exclude_origin drops one writer but keeps
         legacy NULL-origin rows (docs/provenance.md).
+        project includes only one project's rows; exclude_project drops one project but keeps
+        legacy NULL-project rows (docs/project-facet.md).
         filler_gate (default on) short-circuits pure-filler queries ("sure", "ok thanks")
         to an empty result and counts the skip in filler_stats — the search never runs,
         so the query never lands in pool telemetry or query_misses (docs/filler-gate.md).
@@ -139,7 +142,8 @@ class FactRetriever:
         self._last_fallback = _fallback or (self.hrr_weight == 0)
         return self._recorded(self._search(query, category, min_trust, limit, since=since,
                                            categories=categories, exclude_category=exclude_category,
-                                           origin=origin, exclude_origin=exclude_origin))
+                                           origin=origin, exclude_origin=exclude_origin,
+                                           project=project, exclude_project=exclude_project))
 
     def _record_filler_skip(self) -> None:
         """Count one filler-gated search in filler_stats. Rides the telemetry flag
@@ -155,11 +159,12 @@ class FactRetriever:
     def match_count(self, query: str, category: str | None = None, min_trust: float = 0.3,
                     since: str | None = None, categories: list[str] | None = None,
                     exclude_category: str | None = None, origin: str | None = None,
-                    exclude_origin: str | None = None) -> int:
+                    exclude_origin: str | None = None,
+                    project: str | None = None, exclude_project: str | None = None) -> int:
         """How many facts match a query at or above min_trust — the prefetch coverage counter.
         Counts the FTS candidate pool (same exact-then-prefix fallback as _search, same
-        category/exclude/origin filters) with no HRR rerank and no retrieval recording, so the
-        usage signal stays clean. Takes the same since window as search so a windowed
+        category/exclude/origin/project filters) with no HRR rerank and no retrieval recording,
+        so the usage signal stays clean. Takes the same since window as search so a windowed
         caller's 'N of M' marker describes the window.
         ponytail: counts the FTS pool, not the reranked _search output; if _search ever filters
         by score, recount through it."""
@@ -167,11 +172,13 @@ class FactRetriever:
             expanded = self._expand_aliases(query)
             n = len(self._fts_candidates(expanded, category, min_trust, 10_000, since=since,
                                          categories=categories, exclude_category=exclude_category,
-                                         origin=origin, exclude_origin=exclude_origin))
+                                         origin=origin, exclude_origin=exclude_origin,
+                                         project=project, exclude_project=exclude_project))
             if n == 0:
                 n = len(self._fts_candidates(expanded, category, min_trust, 10_000, prefix=True, since=since,
                                              categories=categories, exclude_category=exclude_category,
-                                             origin=origin, exclude_origin=exclude_origin))
+                                             origin=origin, exclude_origin=exclude_origin,
+                                             project=project, exclude_project=exclude_project))
             return n
 
     def find_duplicates(self, content: str, new_id: int, threshold: float = 0.5, limit: int = 3) -> list[dict]:
@@ -261,7 +268,8 @@ class FactRetriever:
     def _search(self, query: str, category: str | None = None, min_trust: float = 0.3, limit: int = 10,
                 since: str | None = None, categories: list[str] | None = None,
                 exclude_category: str | None = None, origin: str | None = None,
-                exclude_origin: str | None = None) -> list[dict]:
+                exclude_origin: str | None = None,
+                project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         """The recall chokepoint for FTS search: rank via _search_impl, then count the
         final candidate pool into the daily telemetry row (docs/pool-counters.md).
         probe/related/reason use the entity path (no FTS pool); find_duplicates
@@ -270,7 +278,8 @@ class FactRetriever:
         pool on purpose and bypasses this too."""
         results = self._search_impl(query, category, min_trust, limit, since=since,
                                     categories=categories, exclude_category=exclude_category,
-                                    origin=origin, exclude_origin=exclude_origin)
+                                    origin=origin, exclude_origin=exclude_origin,
+                                    project=project, exclude_project=exclude_project)
         if self.telemetry:
             self._last_query = query
             self._record_pool()
@@ -289,7 +298,8 @@ class FactRetriever:
     def _search_impl(self, query: str, category: str | None = None, min_trust: float = 0.3, limit: int = 10,
                 since: str | None = None, categories: list[str] | None = None,
                 exclude_category: str | None = None, origin: str | None = None,
-                exclude_origin: str | None = None) -> list[dict]:
+                exclude_origin: str | None = None,
+                project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         with self.store._lock:  # retriever reads must not interleave with a store writer on the shared connection
             """FTS5 candidates (limit*3) → Jaccard + HRR rerank → trust weighting → optional temporal decay
             0.5^(age_days / half_life). Returns fact dicts with 'score', sorted desc."""
@@ -299,13 +309,15 @@ class FactRetriever:
             expanded = self._expand_aliases(query)
             candidates = self._fts_candidates(expanded, category, min_trust, limit * 3, since=since,
                                               categories=categories, exclude_category=exclude_category,
-                                              origin=origin, exclude_origin=exclude_origin)
+                                              origin=origin, exclude_origin=exclude_origin,
+                                              project=project, exclude_project=exclude_project)
             if not candidates:
                 # Exact tokens miss inflections (backup/backups, rotation/rotate): retry with
                 # prefix tokens ("tok"*) when — and only when — the exact pass returned nothing.
                 candidates = self._fts_candidates(expanded, category, min_trust, limit * 3, prefix=True, since=since,
                                                   categories=categories, exclude_category=exclude_category,
-                                                  origin=origin, exclude_origin=exclude_origin)
+                                                  origin=origin, exclude_origin=exclude_origin,
+                                                  project=project, exclude_project=exclude_project)
             # Final candidate pool (after the prefix fallback, capped at limit*3) — the size
             # the daily telemetry row counts (docs/pool-counters.md).
             self._last_pool = len(candidates)
@@ -360,7 +372,8 @@ class FactRetriever:
         return {row[0] for row in self.store._conn.execute(sql, params)}
 
     def _rows_by_ids(self, ids: set, category: str | None, origin: str | None = None,
-                     exclude_origin: str | None = None) -> list:
+                     exclude_origin: str | None = None,
+                     project: str | None = None, exclude_project: str | None = None) -> list:
         qmarks = ",".join("?" * len(ids))
         where = f"WHERE f.fact_id IN ({qmarks}) AND f.superseded_by IS NULL"
         params: list = sorted(ids)
@@ -373,6 +386,12 @@ class FactRetriever:
         if exclude_origin:
             where += " AND (f.origin IS NULL OR f.origin != ?)"
             params.append(exclude_origin)
+        if project is not None:
+            where += " AND f.project = ?"
+            params.append(project)
+        if exclude_project:
+            where += " AND (f.project IS NULL OR f.project != ?)"
+            params.append(exclude_project)
         return self.store._conn.execute(
             f"SELECT {_FACT_COLUMNS}, hrr_vector FROM facts f {where}", params).fetchall()
 
@@ -384,28 +403,33 @@ class FactRetriever:
         return hrr.bundle(*vecs) if vecs else None
 
     def probe(self, entity: str | list[str], category: str | None = None, limit: int = 10,
-              origin: str | None = None, exclude_origin: str | None = None) -> list[dict]:
+              origin: str | None = None, exclude_origin: str | None = None,
+              project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         """Compositional entity query: facts where the entity is a linked subject, ranked by content
         centrality to the entity's fact set. Pass a list of names for the union — facts linked to ANY
         of them, ranked against the union's own set (the OR counterpart of `reason`, which requires ALL).
         A single name goes through the same path (union of one set is the set). Entity structure lives in
         fact_entities (SQL); the HRR is used only to rank within the set — unbinding a key from a bundled
         fact vector is algebraically meaningless (a bundle is lossy), which made the old per-fact unbind
-        return noise. Falls back to FTS5 when nothing is structurally linked or without numpy."""
+        return noise. Falls back to FTS5 when nothing is structurally linked or without numpy.
+        project/exclude_project filter the result set like search does (docs/project-facet.md)."""
         with self.store._lock:  # retriever reads must not interleave with a store writer on the shared connection
             names = [self._canonical(e) for e in (entity if isinstance(entity, list) else [entity])]  # alias -> canonical, so either AKA name works
             self._last_fallback = False  # entry-point reset; a fallback branch below re-sets it via search(_fallback=True)
             if not hrr._HAS_NUMPY:
                 return self.search(" ".join(names), category=category, limit=limit,
-                                   origin=origin, exclude_origin=exclude_origin, _fallback=True)
+                                   origin=origin, exclude_origin=exclude_origin,
+                                   project=project, exclude_project=exclude_project, _fallback=True)
             ids = set.union(*[self._entity_fact_ids(n, category) for n in names])  # one name: its own set
             if not ids:
                 return self.search(" ".join(names), category=category, limit=limit,
-                                   origin=origin, exclude_origin=exclude_origin, _fallback=True)
-            rows = self._rows_by_ids(ids, category, origin, exclude_origin)
+                                   origin=origin, exclude_origin=exclude_origin,
+                                   project=project, exclude_project=exclude_project, _fallback=True)
+            rows = self._rows_by_ids(ids, category, origin, exclude_origin, project, exclude_project)
             if not rows:
                 return self.search(" ".join(names), category=category, limit=limit,
-                                   origin=origin, exclude_origin=exclude_origin, _fallback=True)
+                                   origin=origin, exclude_origin=exclude_origin,
+                                   project=project, exclude_project=exclude_project, _fallback=True)
             ctx = self._ctx_bundle(rows)
             return self._recorded(self._rank_by_ctx(rows, ctx, limit))
 
@@ -558,7 +582,8 @@ class FactRetriever:
                         prefix: bool = False, since: str | None = None,
                         categories: list[str] | None = None,
                         exclude_category: str | None = None, origin: str | None = None,
-                        exclude_origin: str | None = None) -> list[dict]:
+                        exclude_origin: str | None = None,
+                        project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         """Raw FTS5 MATCH candidates with rank normalized to [0, 1] as 'fts_rank'.
         prefix=True turns each token into a prefix match ("tok"*), used as the zero-candidate fallback.
         since (the store._parse_since forms) filters the pool on created_at — facts created at or
@@ -566,7 +591,8 @@ class FactRetriever:
         categories (IN list) takes precedence over the singular category; exclude_category drops
         one value on top of whatever inclusion won (docs/search-categories.md).
         origin includes only one writer's rows; exclude_origin drops one writer but keeps legacy
-        NULL-origin rows (docs/provenance.md)."""
+        NULL-origin rows (docs/provenance.md). project includes only one project's rows;
+        exclude_project drops one project but keeps legacy NULL-project rows (docs/project-facet.md)."""
         if categories:
             category_clause = f"AND f.category IN ({','.join('?' * len(categories))}) "
         elif category:
@@ -576,15 +602,20 @@ class FactRetriever:
         exclude_clause = "AND f.category != ? " if exclude_category else ""
         origin_clause = "AND f.origin = ? " if origin is not None else ""
         exclude_origin_clause = "AND (f.origin IS NULL OR f.origin != ?) " if exclude_origin else ""
+        project_clause = "AND f.project = ? " if project is not None else ""
+        exclude_project_clause = "AND (f.project IS NULL OR f.project != ?) " if exclude_project else ""
         since_clause = "AND f.created_at >= ? " if since else ""
         params = [self._sanitize_fts_query(query, prefix=prefix)] \
                  + (list(categories) if categories else ([category] if category else [])) \
                  + ([exclude_category] if exclude_category else []) \
                  + ([origin] if origin is not None else []) \
                  + ([exclude_origin] if exclude_origin else []) \
+                 + ([project] if project is not None else []) \
+                 + ([exclude_project] if exclude_project else []) \
                  + ([_parse_since(since)] if since else []) + [min_trust, limit]
         sql = ("SELECT f.*, facts_fts.rank as fts_rank_raw FROM facts_fts JOIN facts f ON f.fact_id = facts_fts.rowid "
-               f"WHERE facts_fts MATCH ? {category_clause}{exclude_clause}{origin_clause}{exclude_origin_clause}{since_clause}"
+               f"WHERE facts_fts MATCH ? {category_clause}{exclude_clause}{origin_clause}{exclude_origin_clause}"
+               f"{project_clause}{exclude_project_clause}{since_clause}"
                "AND f.superseded_by IS NULL AND f.trust_score >= ? ORDER BY facts_fts.rank LIMIT ?")
         try:
             results = [dict(row) for row in self.store._conn.execute(sql, params).fetchall()]

@@ -80,7 +80,7 @@
  * swallowed; the injection path uses a short timeout so a hung engine can
  * never hold the user's prompt.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -363,6 +363,35 @@ export async function callEngine(
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+// Project facet (docs/project-facet.md): which project a write belongs to —
+// the git remote's owner/name when the directory is a checkout with an
+// origin remote, else the directory's basename. Resolved once per directory
+// (a session's cwd does not move within it) and stamped on writes; reads
+// never infer it — the facet is caller-provided at write time, and recall
+// scoping stays an explicit filter (--project / --exclude-project).
+const projectByDir = new Map<string, string>();
+
+export async function resolveProject(dir: string): Promise<string | undefined> {
+  if (!dir) return undefined;
+  const cached = projectByDir.get(dir);
+  if (cached) return cached;
+  let project = "";
+  try {
+    const url = await new Promise<string>((resolve, reject) => {
+      execFile("git", ["-C", dir, "remote", "get-url", "origin"], { timeout: 5_000 },
+        (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+    });
+    // https://host/owner/name(.git) and git@host:owner/name(.git) both reduce
+    // to the last two path segments once the .git suffix and trailing slash
+    // are stripped.
+    const parts = url.trim().replace(/\.git$/, "").replace(/\/+$/, "").split(/[/:]/).filter(Boolean);
+    if (parts.length >= 2) project = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  } catch { /* not a checkout, no origin remote, or no git — the basename stands */ }
+  if (!project) project = basename(dir);
+  projectByDir.set(dir, project);
+  return project;
 }
 
 // --- transcript helpers (pi session-entry shapes) --------------------------
@@ -1027,12 +1056,16 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       category: Type.Optional(Type.String({ description: "user_pref | project | general (default general)" })),
       tags: Type.Optional(Type.String({ description: "Comma-separated tags" })),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const args = ["add", String(params.content)];
       if (params.category) args.push("--category", String(params.category));
       if (params.tags) args.push("--tags", String(params.tags));
       args.push("--origin", "pi");
+      // Project facet (docs/project-facet.md): stamped from the session cwd —
+      // write-time only, never inferred at read time.
+      const project = ctx?.cwd ? await resolveProject(String(ctx.cwd)) : undefined;
+      if (project) args.push("--project", project);
       const r = await callEngine(engine, baseArgs, args, undefined, env);
       const { text, isError } = resultText(r, "engine call failed");
       return { content: [{ type: "text", text }], details: undefined, isError };
@@ -1048,11 +1081,16 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     parameters: Type.Object({
       facts: Type.Array(Type.String(), { description: "Facts to store in one call (one statement each)" }),
     }),
-    async execute(_toolCallId, params, signal) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled" }], details: undefined };
       const facts = Array.isArray(params.facts) ? params.facts : [];
       if (!facts.length) return { content: [{ type: "text", text: JSON.stringify({ error: "facts must be a non-empty array" }) }], details: undefined, isError: true };
-      const r = await callEngine(engine, baseArgs, ["add-batch", "--origin", "pi"], JSON.stringify(facts), env);
+      const args = ["add-batch", "--origin", "pi"];
+      // Project facet (docs/project-facet.md): stamped from the session cwd —
+      // write-time only, never inferred at read time.
+      const project = ctx?.cwd ? await resolveProject(String(ctx.cwd)) : undefined;
+      if (project) args.push("--project", project);
+      const r = await callEngine(engine, baseArgs, args, JSON.stringify(facts), env);
       const { text, isError } = resultText(r, "engine call failed");
       return { content: [{ type: "text", text }], details: undefined, isError };
     },
@@ -1517,10 +1555,13 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
         .map((e) => ({ role: "user", content: messageText(e.message) }))
         .filter((m) => m.content.length >= 10);
       if (msgs.length) {
+        // Project facet (docs/project-facet.md): extracted rows carry the
+        // session's project — write-time only, never inferred at read time.
+        const project = ctx?.cwd ? await resolveProject(String(ctx.cwd)) : undefined;
         const res = await runEngine(
           engine,
           baseArgs,
-          ["extract", "--origin", "pi", ...(broadExtract ? ["--broad"] : [])],
+          ["extract", "--origin", "pi", ...(broadExtract ? ["--broad"] : []), ...(project ? ["--project", project] : [])],
           JSON.stringify(msgs),
           env,
         );

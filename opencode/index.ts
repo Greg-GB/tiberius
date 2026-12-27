@@ -86,7 +86,7 @@
  */
 import { execFile, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 
 type Options = {
@@ -157,6 +157,35 @@ export async function callEngine(engine: string[], baseArgs: string[], args: str
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+// Project facet (docs/project-facet.md): which project a write belongs to —
+// the git remote's owner/name when the directory is a checkout with an
+// origin remote, else the directory's basename. Resolved once per directory
+// (a session's cwd does not move within it) and stamped on writes; reads
+// never infer it — the facet is caller-provided at write time, and recall
+// scoping stays an explicit filter (--project / --exclude-project).
+const projectByDir = new Map<string, string>();
+
+export async function resolveProject(dir: string): Promise<string | undefined> {
+  if (!dir) return undefined;
+  const cached = projectByDir.get(dir);
+  if (cached) return cached;
+  let project = "";
+  try {
+    const url = await new Promise<string>((resolve, reject) => {
+      execFile("git", ["-C", dir, "remote", "get-url", "origin"], { timeout: 5_000 },
+        (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+    });
+    // https://host/owner/name(.git) and git@host:owner/name(.git) both reduce
+    // to the last two path segments once the .git suffix and trailing slash
+    // are stripped.
+    const parts = url.trim().replace(/\.git$/, "").replace(/\/+$/, "").split(/[/:]/).filter(Boolean);
+    if (parts.length >= 2) project = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  } catch { /* not a checkout, no origin remote, or no git — the basename stands */ }
+  if (!project) project = basename(dir);
+  projectByDir.set(dir, project);
+  return project;
 }
 
 export function messageText(m: unknown): string {
@@ -467,6 +496,24 @@ export default Plugin.define({
     // the source of truth either way).
     const handoffShown = new Set<string>();
     const checkpointDirty = new Set<string>();
+    // Project facet on writes (docs/project-facet.md): the session's project,
+    // resolved from the session record's directory (the same resolution the
+    // handoff scope uses — the session's cwd, NOT the server process cwd) and
+    // cached per session. Unresolvable (no session record, no directory): the
+    // write carries no facet, exactly like a bare CLI add without --project.
+    const projectBySession = new Map<string, string | undefined>();
+    const projectFor = async (sessionID?: string): Promise<string | undefined> => {
+      if (!sessionID) return undefined;
+      if (projectBySession.has(sessionID)) return projectBySession.get(sessionID);
+      let dir = "";
+      try {
+        const sess = await ctx.session.get({ sessionID });
+        dir = (sess as any)?.location?.directory ?? "";
+      } catch { /* no session record: the write carries no facet */ }
+      const project = dir ? await resolveProject(dir) : undefined;
+      projectBySession.set(sessionID, project);
+      return project;
+    };
 
     // --- tools ---------------------------------------------------------------
     ctx.tool.transform((e) => {
@@ -633,11 +680,15 @@ export default Plugin.define({
         name: "memory_add",
         description: "Store one durable fact (a preference, decision, or project fact the user would expect to have you remember). One statement, present tense, no fluff.",
         input: { type: "object", properties: { content: { type: "string" }, category: { type: "string", description: "user_pref | project | general (default general)" }, tags: { type: "string" } }, required: ["content"] },
-        execute: async (input: any) => {
+        execute: async (input: any, context: any) => {
           const args = ["add", String(input.content)];
           if (input.category) args.push("--category", String(input.category));
           if (input.tags) args.push("--tags", String(input.tags));
           args.push("--origin", "opencode");
+          // Project facet (docs/project-facet.md): stamped from the session's
+          // directory — write-time only, never inferred at read time.
+          const project = await projectFor(context?.sessionID);
+          if (project) args.push("--project", project);
           const r = await callEngine(engine, baseArgs, args, undefined, env);
           return { content: JSON.stringify(r ?? {}) };
         },
@@ -646,10 +697,15 @@ export default Plugin.define({
         name: "memory_add_batch",
         description: "Store several durable facts in one call (a session summary, a set of findings). One statement per item, present tense, no fluff. Returns {added, duplicates, fact_ids}.",
         input: { type: "object", properties: { facts: { type: "array", items: { type: "string" }, description: "Facts to store in one call (one statement each)" } }, required: ["facts"] },
-        execute: async (input: any) => {
+        execute: async (input: any, context: any) => {
           const facts = Array.isArray(input.facts) ? input.facts : [];
           if (!facts.length) return { content: JSON.stringify({ error: "facts must be a non-empty array" }) };
-          const r = await callEngine(engine, baseArgs, ["add-batch", "--origin", "opencode"], JSON.stringify(facts), env);
+          const args = ["add-batch", "--origin", "opencode"];
+          // Project facet (docs/project-facet.md): stamped from the session's
+          // directory — write-time only, never inferred at read time.
+          const project = await projectFor(context?.sessionID);
+          if (project) args.push("--project", project);
+          const r = await callEngine(engine, baseArgs, args, JSON.stringify(facts), env);
           return { content: JSON.stringify(r ?? {}) };
         },
       });
@@ -983,7 +1039,10 @@ export default Plugin.define({
             .map((m) => ({ role: "user", content: m.text as string }))
             .filter((m) => m.content.length >= 10);
           if (msgs.length) {
-            await runEngine(engine, baseArgs, ["extract", "--origin", "opencode"], JSON.stringify(msgs), env);
+            // Project facet (docs/project-facet.md): extracted rows carry the
+            // session's project — write-time only, never inferred at read time.
+            const project = await projectFor(sessionID);
+            await runEngine(engine, baseArgs, ["extract", "--origin", "opencode", ...(project ? ["--project", project] : [])], JSON.stringify(msgs), env);
             // Mark AFTER the engine call: a failed turn retries its messages next turn.
             for (const m of fresh) if (typeof m.id === "string") seen.add(m.id);
           }

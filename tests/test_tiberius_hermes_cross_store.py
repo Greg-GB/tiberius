@@ -137,3 +137,30 @@ def test_filters_apply_across_stores(tmp_path):
     assert len(facts) == 1
     assert facts[0]["store"] == "primary"
     p.shutdown()
+
+
+def test_project_filters_span_stores(tmp_path):
+    """docs/project-facet.md: search's project filter applies to the pooled
+    cross-store candidates — read-store rows join or drop with the filter,
+    and legacy NULL-project rows survive an exclusion."""
+    shared = tmp_path / "shared.db"
+    s = tstore.MemoryStore(db_path=shared)
+    s.add_fact("Zorbax billing fact from the shared store", project="zeta/dock")
+    s.add_fact("Zorbax legacy fact from the shared store")  # NULL project
+    s.close()
+    p = _provider(tmp_path, read_stores=[str(shared)])
+    args = {"action": "add", "content": "Zorbax deployment fact from the primary store",
+            "category": "ops", "project": "acme/widgets"}
+    out = json.loads(p.handle_tool_call("fact_store", args))
+    assert "error" not in out, out
+    # Unfiltered: all three rows pool.
+    assert len(_search(p, "zorbax")) == 3
+    # project include keeps only that project's rows across stores.
+    facts = _search(p, "zorbax", project="acme/widgets")
+    assert len(facts) == 1
+    assert facts[0]["store"] == "primary"
+    # exclude_project drops the project but keeps legacy NULL-project rows.
+    facts = _search(p, "zorbax", exclude_project="acme/widgets")
+    assert len(facts) == 2
+    assert {f["store"] for f in facts} == {str(shared)}  # both surviving rows are the shared store's
+    p.shutdown()

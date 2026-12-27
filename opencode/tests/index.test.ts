@@ -12,6 +12,7 @@
  *
  * Run: npm test  (node --test with type stripping; Node >= 22.6)
  */
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -749,6 +750,36 @@ test("memory_add pins the --origin opencode writer flag on the add argv", async 
   });
 });
 
+test("project facet: add/add-batch/extract stamp --project from the session directory", async () => {
+  await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
+    // A checkout with an origin remote: the facet is the remote's owner/name
+    // (SSH form here; the https form is covered by the pi suite's twin test).
+    // Write-time only — reads never infer the facet (docs/project-facet.md).
+    const repo = join(tmp, "repo-facet");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:acme/widgets.git"]);
+    h.setDirectory("ses-proj", repo);
+    const add = h.tools.find((t) => t.name === "memory_add");
+    await add.execute({ content: "a faceted fact" }, { sessionID: "ses-proj" });
+    const batch = h.tools.find((t) => t.name === "memory_add_batch");
+    await batch.execute({ facts: ["faceted batch one"] }, { sessionID: "ses-proj" });
+    // A session with no directory record: the write carries no facet.
+    await add.execute({ content: "an unfaceted fact" }, { sessionID: "ses-nodir" });
+    // The completed-turn extract stamps the facet too.
+    h.setDirectory("ses-ext", repo);
+    h.setTranscript("ses-ext", [{ type: "user", id: "u1", text: "working on the faceted extraction task" }]);
+    h.pushEvent({ id: "e1", created: 0, type: "session.execution.succeeded", durable: {}, data: { sessionID: "ses-ext" } });
+    const entries = await waitForLog(4);
+    assert.deepEqual(entries.map((e) => e.argv), [
+      A("add", "a faceted fact", "--origin", "opencode", "--project", "acme/widgets"),
+      A("add-batch", "--origin", "opencode", "--project", "acme/widgets"),
+      A("add", "an unfaceted fact", "--origin", "opencode"),
+      A("extract", "--origin", "opencode", "--project", "acme/widgets"),
+    ]);
+  });
+});
+
 test("memory_feedback passes a comma-joined fact_ids batch to the engine", async () => {
   await withSetup({ db: DB, engine: ["node", FAKE_ENGINE] }, async (h) => {
     const tool = h.tools.find((t) => t.name === "memory_feedback");
@@ -877,14 +908,16 @@ test("handoff: a checkpoint set through the tool promotes to the directory hando
     h.setTranscript("ses1", transcript);
     h.pushEvent({ id: "e1", created: 0, type: "session.execution.succeeded", durable: {}, data: { sessionID: "ses1" } });
     const entries = await waitForLog(3);
-    assert.deepEqual(entries[1].argv, A("extract", "--origin", "opencode"));
+    // The extract carries the session directory's project facet (docs/project-facet.md)
+    // — /work/acme is not a checkout in the test, so the basename stands.
+    assert.deepEqual(entries[1].argv, A("extract", "--origin", "opencode", "--project", "acme"));
     assert.deepEqual(entries[2].argv, A("handoff", "promote", "ses1", "--scope", "/work/acme"));
     // The dirty flag cleared: a second completed turn (new message, no fresh
     // checkpoint) extracts but does NOT re-promote.
     h.setTranscript("ses1", [...transcript, { type: "user", id: "u2", text: "now finishing the tests" }]);
     h.pushEvent({ id: "e2", created: 0, type: "session.execution.succeeded", durable: {}, data: { sessionID: "ses1" } });
     const entries2 = await waitForLog(4);
-    assert.deepEqual(entries2[3].argv, A("extract", "--origin", "opencode"));
+    assert.deepEqual(entries2[3].argv, A("extract", "--origin", "opencode", "--project", "acme"));
     assert.equal(entries2.filter((e) => e.argv[2] === "handoff").length, 1); // still just the one promote
   });
 });

@@ -574,6 +574,69 @@ def test_probe_entity_path_respects_origin(tmp_path):
         store.close()
 
 
+def _project_store(tmp_path):
+    """Three facts sharing the query tokens and the 'AcmeWidget' entity, one per
+    project bucket (legacy NULL/acme/zeta) — the docs/project-facet.md twin of
+    _origin_store."""
+    pytest.importorskip("numpy")
+    store = MemoryStore(str(tmp_path / "m.db"), hrr_dim=128)
+    store.add_fact("AcmeWidget relay keeps the legacy route.")
+    store.add_fact("AcmeWidget relay keeps the backup route.", project="acme/widgets")
+    store.add_fact("AcmeWidget relay keeps the primary route.", project="zeta/dock")
+    return store
+
+
+def test_search_project_include_filters_pool(tmp_path):
+    """docs/project-facet.md: project includes only that project's rows in the
+    candidate pool, and match_count agrees on the same pool."""
+    store = _project_store(tmp_path)
+    try:
+        ret = FactRetriever(store)
+        unfiltered = {r["fact_id"] for r in ret.search("AcmeWidget relay route", min_trust=0.0)}
+        assert len(unfiltered) == 3
+        rows = ret.search("AcmeWidget relay route", min_trust=0.0, project="acme/widgets")
+        assert {r["project"] for r in rows} == {"acme/widgets"}
+        assert ret.match_count("AcmeWidget relay route", min_trust=0.0, project="acme/widgets") == 1
+    finally:
+        store.close()
+
+
+def test_search_exclude_project_keeps_legacy_null_rows(tmp_path):
+    """exclude_project drops one project but keeps legacy NULL-project rows."""
+    store = _project_store(tmp_path)
+    try:
+        ret = FactRetriever(store)
+        rows = ret.search("AcmeWidget relay route", min_trust=0.0, exclude_project="acme/widgets")
+        assert {r["project"] for r in rows} == {None, "zeta/dock"}
+        assert ret.match_count("AcmeWidget relay route", min_trust=0.0, exclude_project="acme/widgets") == 2
+    finally:
+        store.close()
+
+
+def test_probe_entity_path_respects_project(tmp_path):
+    """The entity path applies the same project clause: probing a shared entity
+    returns only the requested project's facts (or falls back to a filtered
+    FTS search — same project either way)."""
+    store = _project_store(tmp_path)
+    try:
+        ret = FactRetriever(store)
+        acme_ids = {r["fact_id"] for r in store.list_facts() if r["project"] == "acme/widgets"}
+        other_ids = {r["fact_id"] for r in store.list_facts() if r["project"] != "acme/widgets"}
+        q1, q2 = ",".join("?" * len(acme_ids)), ",".join("?" * len(other_ids))
+        row = store._conn.execute(
+            f"SELECT e.name FROM fact_entities fe "
+            f"JOIN entities e ON e.entity_id = fe.entity_id WHERE fe.fact_id IN ({q1}) "
+            f"INTERSECT SELECT e2.name FROM fact_entities fe2 "
+            f"JOIN entities e2 ON e2.entity_id = fe2.entity_id WHERE fe2.fact_id IN ({q2}) LIMIT 1",
+            (*sorted(acme_ids), *sorted(other_ids))).fetchone()
+        assert row, "the shared template should extract a shared entity"
+        rows = ret.probe(row[0], project="acme/widgets")
+        assert rows, "expected the acme fact for the shared entity"
+        assert {r["fact_id"] for r in rows} <= acme_ids
+    finally:
+        store.close()
+
+
 def test_related_hop_filter_keeps_passing_facts(tmp_path):
     """Regression: the hop filter's param list carried fid LAST while the SQL binds it
     FIRST (WHERE fact_id = ? AND ...), so any filtered related() call emptied the hop

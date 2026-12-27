@@ -543,6 +543,65 @@ def test_cli_list_origin_filters(tmp_path, capsys):
     assert {f["origin"] for f in out["results"]} == {None, "opencode"}
 
 
+def test_cli_add_project_recorded_at_write_time(tmp_path, capsys):
+    """docs/project-facet.md: --project is stamped on the row at write time;
+    a row written without one stays NULL (legacy-safe), and show carries it."""
+    db = str(tmp_path / "m.db")
+    fid = _run(capsys, "--db", db, "add", "The relay keeps the faceted route.",
+                "--project", "acme/widgets")["fact_id"]
+    out = _run(capsys, "--db", db, "show", str(fid))
+    assert out["fact"]["project"] == "acme/widgets"
+    fid2 = _run(capsys, "--db", db, "add", "The relay keeps the legacy route.")["fact_id"]
+    out = _run(capsys, "--db", db, "show", str(fid2))
+    assert out["fact"]["project"] is None
+
+
+def test_cli_add_batch_stamps_project_on_every_row(tmp_path, capsys, monkeypatch):
+    """add-batch --project stamps the batch-level facet on every row it adds."""
+    import io
+    import sys
+    db = str(tmp_path / "m.db")
+    monkeypatch.setattr(sys, "stdin",
+                        io.StringIO(json.dumps(["Faceted batch one.", "Faceted batch two."])))
+    out = _run(capsys, "--db", db, "add-batch", "--project", "acme/widgets")
+    assert out["added"] == 2
+    for fid in out["fact_ids"]:
+        row = _run(capsys, "--db", db, "show", str(fid))
+        assert row["fact"]["project"] == "acme/widgets"
+
+
+def test_cli_search_project_filters(tmp_path, capsys):
+    """search --project includes one project's rows; --exclude-project drops
+    one but keeps legacy NULL-project rows (docs/project-facet.md)."""
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "The relay backup plan alpha.")  # legacy: no facet
+    _run(capsys, "--db", db, "add", "The relay backup plan beta.", "--project", "acme/widgets")
+    _run(capsys, "--db", db, "add", "The relay backup plan gamma.", "--project", "zeta/dock")
+    out = _run(capsys, "--db", db, "search", "relay backup plan", "--top", "10",
+                "--project", "acme/widgets")
+    assert {r["project"] for r in out["results"]} == {"acme/widgets"}
+    out = _run(capsys, "--db", db, "search", "relay backup plan", "--top", "10",
+                "--exclude-project", "acme/widgets")
+    assert {r["project"] for r in out["results"]} == {None, "zeta/dock"}
+
+
+def test_cli_list_rows_carry_project(tmp_path, capsys):
+    """show/list rows carry the project field (docs/project-facet.md)."""
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "The relay legacy route row.", "--project", "acme/widgets")
+    out = _run(capsys, "--db", db, "list")
+    assert out["results"][0]["project"] == "acme/widgets"
+
+
+def test_cli_stats_reports_by_project(tmp_path, capsys):
+    """stats reports the per-project breakdown; legacy rows count under 'null'."""
+    db = str(tmp_path / "m.db")
+    _run(capsys, "--db", db, "add", "Stats row with no project.")
+    _run(capsys, "--db", db, "add", "Stats row in acme.", "--project", "acme/widgets")
+    out = _run(capsys, "--db", db, "stats")
+    assert out["by_project"] == {"null": 1, "acme/widgets": 1}
+
+
 def test_cli_search_origin_and_stats_breakdown(tmp_path, capsys):
     """search --origin filters the pool (and 'total' agrees); stats reports
     the per-origin breakdown with a 'null' bucket for legacy rows."""

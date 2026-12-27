@@ -321,6 +321,15 @@ class MemoryStore:
                 add_column_if_missing(self._conn, "facts", "origin", "origin TEXT")
             except ImportError:
                 self._conn.execute("ALTER TABLE facts ADD COLUMN origin TEXT")
+        # Project facet (docs/project-facet.md): which project the caller was working on
+        # when it wrote the fact. Set at write time by the caller, never inferred at read
+        # time; legacy rows stay NULL. Same double-check shape as origin.
+        if "project" not in fact_cols:
+            try:
+                from hermes_cli.sqlite_util import add_column_if_missing
+                add_column_if_missing(self._conn, "facts", "project", "project TEXT")
+            except ImportError:
+                self._conn.execute("ALTER TABLE facts ADD COLUMN project TEXT")
         # fallback-counter: how many of the day's FTS searches ran in degraded
         # keyword-only mode (probe/related/reason FTS fallback, or search with the
         # HRR term disabled). Same double-check shape as origin.
@@ -365,7 +374,7 @@ class MemoryStore:
         cols = {row[1] for row in self._conn.execute("PRAGMA table_info(facts)")}
         missing |= {"fact_id", "content", "category", "tags", "trust_score", "retrieval_count",
                     "helpful_count", "created_at", "updated_at", "hrr_vector", "superseded_by",
-                    "origin"} - cols
+                    "origin", "project"} - cols
         if missing:
             raise StoreIncompatible(f"read store {self.db_path} is missing: {', '.join(sorted(missing))}")
 
@@ -380,22 +389,24 @@ class MemoryStore:
         return cur
 
     def add_fact(self, content: str, category: str = "general", tags: str = "", origin: str | None = None,
-                 trust: float | None = None, entities: list[str] | None = None) -> int:
+                 trust: float | None = None, entities: list[str] | None = None, project: str | None = None) -> int:
         """Insert a fact and return its fact_id; on duplicate content (UNIQUE) return the existing fact_id untouched.
         Links extracted entities and rebuilds the category bank. origin (docs/provenance.md) records the writer;
         None keeps the row in the legacy 'unknown' bucket. trust overrides the store default (broad
         auto-extraction writes at BROAD_TRUST, docs/auto-extract.md). entities: a list of names links exactly
         those — no regex extraction, no alias recording (the cross-agent bundle import path, where the
         sender's entity names are authoritative, docs/dream-share.md); None (default) keeps the extraction
-        behavior exactly."""
+        behavior exactly. project (docs/project-facet.md) records the caller's project facet — set at write
+        time by the caller, never inferred at read time; None keeps the row in the legacy NULL bucket."""
         with self._lock:
             content = content.strip()
             if not content:
                 raise ValueError("content must not be empty")
             try:
                 fact_id: int = self._write(
-                    "INSERT INTO facts (content, category, tags, trust_score, origin) VALUES (?, ?, ?, ?, ?)",
-                    (content, category, tags, _clamp_trust(trust) if trust is not None else self.default_trust, origin)).lastrowid  # type: ignore[assignment]
+                    "INSERT INTO facts (content, category, tags, trust_score, origin, project) VALUES (?, ?, ?, ?, ?, ?)",
+                    (content, category, tags, _clamp_trust(trust) if trust is not None else self.default_trust,
+                     origin, project)).lastrowid  # type: ignore[assignment]
             except sqlite3.IntegrityError:
                 return int(self._one("SELECT fact_id FROM facts WHERE content = ?", (content,))["fact_id"])
             if entities is None:
@@ -405,14 +416,15 @@ class MemoryStore:
             self._compute_hrr_vector(fact_id, content)
             return fact_id
 
-    def add_facts(self, items: list, origin: str | None = None) -> dict:
+    def add_facts(self, items: list, origin: str | None = None, project: str | None = None) -> dict:
         """Batch add: a list of content strings or {content, category?, tags?} objects.
         Validates every item first, then reuses add_fact per item (entity linking + HRR
         rebuild included), committing per item in order. A bad item (wrong type, empty
         content) raises ValueError naming the index and nothing executes. Duplicate
         content — already in the store or repeated within the batch (UNIQUE) — returns
         the existing fact_id, counted in 'duplicates' and still listed in 'fact_ids'.
-        origin is stamped on every row the batch adds (docs/provenance.md).
+        origin is stamped on every row the batch adds (docs/provenance.md); project on
+        every row too (docs/project-facet.md).
         Returns {"added", "duplicates", "fact_ids"}."""
         prepared: list[tuple[str, str, str]] = []
         for i, item in enumerate(items):
@@ -433,7 +445,7 @@ class MemoryStore:
         fact_ids: list[int] = []
         dup = 0
         for content, category, tags in prepared:
-            fid = self.add_fact(content, category=category, tags=tags, origin=origin)
+            fid = self.add_fact(content, category=category, tags=tags, origin=origin, project=project)
             if fid in fact_ids or fid in existing:
                 dup += 1
             fact_ids.append(fid)
@@ -734,7 +746,7 @@ class MemoryStore:
                      + ([origin] if origin is not None else []) \
                      + ([exclude_origin] if exclude_origin else []) + [limit]
             sql = (f"SELECT fact_id, content, category, tags, trust_score, retrieval_count, helpful_count, "
-                   f"created_at, updated_at, superseded_by, superseded_at, origin "
+                   f"created_at, updated_at, superseded_by, superseded_at, origin, project "
                    f"FROM facts WHERE trust_score >= ? {superseded_clause}{category_clause}{since_clause}"
                    f"{origin_clause}{exclude_origin_clause}"
                    f"ORDER BY {order_map[order]} LIMIT ?")
@@ -793,7 +805,9 @@ class MemoryStore:
         misses: top-10 zero-pool queries over the trailing 7 days
         (docs/query-misses.md); empty list when the table is empty.
         filler: trailing-7-day filler-gate skip count (docs/filler-gate.md) —
-        always present (0-shaped when no gated search has run)."""
+        always present (0-shaped when no gated search has run).
+        by_project: the per-project facet breakdown (docs/project-facet.md),
+        same shape as by_origin — legacy rows count under 'null'."""
         with self._lock:
             total = self._one("SELECT COUNT(*) AS n FROM facts")["n"]
             entities = self._one("SELECT COUNT(*) AS n FROM entities")["n"]
@@ -801,6 +815,8 @@ class MemoryStore:
                 "SELECT category, COUNT(*) AS n FROM facts GROUP BY category")}
             by_origin = {"null" if r["origin"] is None else r["origin"]: r["n"] for r in self._conn.execute(
                 "SELECT origin, COUNT(*) AS n FROM facts GROUP BY origin")}
+            by_project = {"null" if r["project"] is None else r["project"]: r["n"] for r in self._conn.execute(
+                "SELECT project, COUNT(*) AS n FROM facts GROUP BY project")}
             trust_buckets = {}
             for label, lo, hi in (("0.0-0.3", 0.0, 0.3), ("0.3-0.5", 0.3, 0.5),
                                   ("0.5-0.7", 0.5, 0.7), ("0.7+", 0.7, 1.01)):
@@ -858,7 +874,7 @@ class MemoryStore:
                 "SELECT COALESCE(SUM(skips), 0) AS n FROM filler_stats "
                 "WHERE day >= date('now', '-6 days')")["n"]
             return {"total": total, "entities": entities, "by_category": by_category,
-                    "by_origin": by_origin,
+                    "by_origin": by_origin, "by_project": by_project,
                     "trust_buckets": trust_buckets, "stale_count": stale, "pools": pools,
                     "misses": misses, "broad": broad, "board": board, "filler": {"skips_7d": filler_skips_7d}}
 
@@ -878,7 +894,7 @@ class MemoryStore:
         with self._lock:
             row = self._one(
                 "SELECT fact_id, content, category, tags, trust_score, retrieval_count, "
-                "helpful_count, created_at, updated_at, superseded_by, superseded_at, origin "
+                "helpful_count, created_at, updated_at, superseded_by, superseded_at, origin, project "
                 "FROM facts WHERE fact_id = ?", (fact_id,))
             if row is None:
                 return None
