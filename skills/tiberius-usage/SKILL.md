@@ -39,11 +39,14 @@ projects, and tools. Nothing leaves the machine.
 - **Search answers come with a next step** — every `search` response carries a
   one-line `note` (supplemental output, ARCHITECTURE.md): on hits, a
   ready-to-run follow-up (`show <id>` for the full row with entity links,
-  `probe "<entity>"` for structural recall beyond the lexical match); on empty
-  or filler-gated results, retry advice — rephrase in the store's words
+  `probe "<entity>"` for structural recall beyond the lexical match); on
+  empty results, the full retry advice — rephrase in the store's words
   (`entities` lists names), drop `--since` to widen the window, or
-  `probe`/`reason` when the query names a known entity. The CLI's
-  `search --compact` prints one triage line per hit instead of full rows.
+  `probe`/`reason` when the query names a known entity; on filler-gated
+  results, the bypass (`--no-filler-gate`) plus the rephrase hint only (a
+  gated query is pure filler — it names no entity, and `--since` is not why
+  it missed). The CLI's `search --compact` prints one triage line per hit
+  instead of full rows.
 - **A marked memory block is a window, not the whole.** When prefetched facts
   carry a `(5 of N match — …)` header, more stored facts match the same query —
   search it before answering definitively.
