@@ -624,6 +624,84 @@ def test_cli_search_filler_gate(tmp_path, capsys):
     assert "filler_gated" not in out
 
 
+def test_cli_search_hit_carries_followup_note(tmp_path, capsys):
+    """Supplemental output (ARCHITECTURE.md): a search hit carries one ready-to-run
+    follow-up line — show <top id> plus a probe on an entity from the hit rows."""
+    db = str(tmp_path / "fn.db")
+    _run(capsys, "--db", db, "add", "Alice owns the search team and reviews retrieval changes.")
+    out = _run(capsys, "--db", db, "search", "search team")
+    assert out["note"].startswith("follow-up: show ")
+    assert 'probe "Alice"' in out["note"]
+
+
+def test_cli_search_empty_carries_retry_suggestions(tmp_path, capsys):
+    """Empty search: retry suggestions — rephrase/entity discovery always, a probe when
+    the query names a known entity (aliases included, canonical name suggested), and the
+    drop-the-window hint when --since was set. No new telemetry: query_misses covers it."""
+    db = str(tmp_path / "fe.db")
+    _run(capsys, "--db", db, "add", "Session Cache aka Redis runs on port 6379.")
+    out = _run(capsys, "--db", db, "search", "zzz nonexistent")
+    assert out["note"].startswith("no matches — try:")
+    assert "rephrase with the store's words" in out["note"]
+    assert "probe" not in out["note"], "no entity named -> no probe suggestion"
+    # query names the entity by alias -> the probe suggestion carries the canonical name
+    out = _run(capsys, "--db", db, "search", "zzz redis", "--min-trust", "0.9")
+    assert out["count"] == 0 and 'probe "Session Cache"' in out["note"]
+    # window set -> the widen hint rides along
+    out = _run(capsys, "--db", db, "search", "zzz nonexistent", "--since", "7d")
+    assert "drop --since" in out["note"]
+
+
+def test_cli_search_empty_names_two_entities_suggests_reason(tmp_path, capsys):
+    """Two known entities named by an empty query -> the compositional follow-up (reason),
+    not a single-entity probe."""
+    db = str(tmp_path / "fr.db")
+    _run(capsys, "--db", db, "add", "Alice owns the search team.")
+    _run(capsys, "--db", db, "add", "The deploy pipeline runs on Docker and takes about eight minutes.")
+    out = _run(capsys, "--db", db, "search", "zzz alice docker", "--min-trust", "0.9")
+    assert out["count"] == 0
+    assert 'reason "Alice"' in out["note"] and '"Docker"' in out["note"]
+
+
+def test_cli_search_filler_note_suggests_rephrase(tmp_path, capsys):
+    """The filler-gated note keeps its --no-filler-gate advice and gains the retry
+    suggestion (rephrase with the content words)."""
+    db = str(tmp_path / "ff.db")
+    _run(capsys, "--db", db, "add", "The widget factory ships to the docks.")
+    out = _run(capsys, "--db", db, "search", "sure")
+    assert out["filler_gated"] is True
+    assert "--no-filler-gate" in out["note"] and "rephrase" in out["note"]
+
+
+def test_cli_search_compact_lists_one_line_per_hit(tmp_path, capsys):
+    """search --compact: one triage line per hit (id | category | trust | first 80 chars),
+    the note still rides, count/total unchanged."""
+    db = str(tmp_path / "fc.db")
+    out = _run(capsys, "--db", db, "add", "The deploy pipeline uses Docker on the build host.")
+    fid = out["fact_id"]
+    out = _run(capsys, "--db", db, "search", "docker", "--compact")
+    line = out["results"][0]
+    assert isinstance(line, str)
+    line_id, cat, trust, snippet = [p.strip() for p in line.split(" | ", 3)]
+    assert line_id == str(fid) and cat == "general" and trust == "0.50"
+    assert snippet.startswith("The deploy pipeline uses Docker")
+    assert out["count"] == 1 and out["total"] == 1 and "note" in out
+    # long content truncates at 80 chars with an ellipsis
+    _run(capsys, "--db", db, "add", "longfact " + "y" * 100 + " tail")
+    out = _run(capsys, "--db", db, "search", "longfact", "--compact")
+    snippet = out["results"][0].split(" | ", 3)[3]
+    assert snippet.endswith("…") and len(snippet) == 81
+
+
+def test_cli_search_note_is_search_only(tmp_path, capsys):
+    """The note is search-only: probe/related/list ARE the follow-ups and carry none."""
+    db = str(tmp_path / "fo.db")
+    _run(capsys, "--db", db, "add", "Alice owns the search team.")
+    for argv in (["probe", "Alice"], ["related", "Alice"], ["list"], ["contradict"]):
+        out = _run(capsys, "--db", db, *argv)
+        assert "note" not in out, argv
+
+
 def test_cli_reextract_dry_run_then_apply(tmp_path, capsys):
     """docs/reextract.md: reextract is dry-run by default (report only); --apply
     rebuilds the links and prunes the orphaned junk entity."""

@@ -732,7 +732,7 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
     name: "memory_search",
     label: "Memory Search",
     description:
-      "Search long-term local memory (facts about the user, the environment, projects, decisions, preferences). Call it before answering anything about the environment, the project, or user preferences, and before starting work a past decision may affect. Conversation context is not a substitute — stored facts may not be in it.",
+      "Search long-term local memory (facts about the user, the environment, projects, decisions, preferences). Call it before answering anything about the environment, the project, or user preferences, and before starting work a past decision may affect. Conversation context is not a substitute — stored facts may not be in it. The response carries a one-line \"note\" when there is a follow-up to act on (hits) or a retry suggestion (no matches) — act on it at the moment of the response.",
     promptSnippet: "Search long-term local memory (facts about the user, projects, decisions)",
     promptGuidelines: [
       "Use memory_search (or memory_probe for entity-named questions) before answering about the user, the environment, or project state — stored facts may not be in the conversation.",
@@ -751,6 +751,12 @@ export function createTiberiusPi(pi: ExtensionAPI, optsIn: PiOptions = {}): () =
       const exArgs = params.exclude_category ? ["--exclude-category", String(params.exclude_category)] : [];
       const r = await callEngine(engine, baseArgs, ["search", String(params.query), ...catArgs, ...exArgs, ...sinceArgs, "--top", String(params.top ?? 5)], undefined, env);
       if (r?.error) return { content: [{ type: "text", text: JSON.stringify(r) }], details: undefined, isError: true };
+      // supplemental pass-through: the engine's one-line follow-up/retry note rides when
+      // present, omitted when empty (the ARCHITECTURE.md supplemental-output pattern)
+      if (r?.note) {
+        const rows = (r.results ?? []).map((f) => ({ id: f.fact_id, content: f.content, category: f.category, trust: f.trust_score }));
+        return { content: [{ type: "text", text: JSON.stringify({ results: rows, note: r.note }) }], details: undefined };
+      }
       return { content: [{ type: "text", text: recallRows(r) }], details: undefined };
     },
   });

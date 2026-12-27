@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -213,6 +214,78 @@ def _row(r, stale_after_days: int = 0) -> dict:
         if stale_after_days > 0 and age >= stale_after_days:
             d["stale"] = True
     return d
+
+
+def _row_entities(store, fact_ids: list) -> list:
+    """Entity names linked to the given fact ids, ordered by the ids' order (search rank) and
+    deduped. Package-internal _conn read — the same convention retrieval.py's graph reads use;
+    the store keeps no public per-fact batch accessor and one JOIN beats N get_fact calls."""
+    if not fact_ids:
+        return []
+    sql = ("SELECT fe.fact_id, e.name FROM fact_entities fe "
+           "JOIN entities e ON e.entity_id = fe.entity_id "
+           "WHERE fe.fact_id IN ({})".format(",".join("?" * len(fact_ids))))
+    by_fact: dict = {}
+    for row in store._conn.execute(sql, list(fact_ids)):
+        by_fact.setdefault(row["fact_id"], []).append(row["name"])
+    seen: set = set()
+    out: list = []
+    for fid in fact_ids:
+        for name in by_fact.get(fid, []):
+            if name not in seen:
+                seen.add(name)
+                out.append(name)
+    return out
+
+
+def _query_entities(store, query: str) -> list:
+    """Canonical entity names the query mentions — case-insensitive, word-boundary, names and
+    aliases alike (the same matching _expand_aliases applies in retrieval.py)."""
+    q = query.lower()
+    named: list = []
+    for row in store._conn.execute("SELECT name, aliases FROM entities").fetchall():
+        names = [row["name"]] + [a.strip() for a in (row["aliases"] or "").split(",") if a.strip()]
+        if any(re.search(rf"(?<![a-z0-9]){re.escape(n.lower())}(?![a-z0-9])", q) for n in names if n):
+            named.append(row["name"])
+    return named
+
+
+def _search_note(store, query: str, rows: list, since_set: bool) -> str:
+    """The caller-facing next-step affordance for search (supplemental-output pattern,
+    ARCHITECTURE.md): one ready-to-run line per response. A hit list is lexical only — the
+    structural follow-ups (show/probe/reason) are what the caller can act on at the moment
+    of the response; an empty list gets the retry suggestions (rephrase in the store's
+    vocabulary, entity discovery, a resolvable entity via probe/reason, a --since window
+    dropped). Search-only by design: probe/related/reason ARE the follow-ups and carry no
+    note of their own."""
+    if rows:
+        top = rows[0]["fact_id"]
+        ents = _row_entities(store, [r["fact_id"] for r in rows])
+        if ents:
+            return (f"follow-up: show {top} for the full row with entity links "
+                    f"· probe \"{ents[0]}\" for structural recall beyond this lexical match")
+        return f"follow-up: show {top} for the full row with entity links"
+    named = _query_entities(store, query)
+    tips: list = []
+    if len(named) >= 2:
+        quoted = " ".join(f"\"{n}\"" for n in named[:2])
+        tips.append(f"reason {quoted} (the query names known entities)")
+    elif named:
+        tips.append(f"probe \"{named[0]}\" (the query names a known entity)")
+    tips.append("rephrase with the store's words (entities lists names)")
+    if since_set:
+        tips.append("drop --since to widen the window")
+    return "no matches — try: " + " · ".join(tips)
+
+
+def _compact_line(r: dict, width: int = 80) -> str:
+    """One triage line per hit for search --compact: id | category | trust | first `width`
+    chars of content. Snippet only — the full row is one `show <id>` away, and the note
+    (when present) still carries the follow-up."""
+    content = (r.get("content") or "").strip()
+    if len(content) > width:
+        content = content[:width].rstrip() + "…"
+    return f"{r['fact_id']} | {r.get('category') or '-'} | {r.get('trust_score', 0.0):.2f} | {content}"
 
 
 def _unquote(value: str) -> str:
@@ -402,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--since", help="only facts created at or after: ISO (YYYY-MM-DD[ HH:MM:SS] UTC) or relative (30m/2h/7d/2w)")
     s.add_argument("--no-filler-gate", action="store_true",
                    help="run the search even on pure-filler queries (\"sure\", \"ok thanks\") that the gate would otherwise short-circuit (docs/filler-gate.md)")
+    s.add_argument("--compact", action="store_true",
+                   help="one line per hit (id | category | trust | first 80 chars of content) for cheap triage; the full row stays one show away")
     s = sub.add_parser("brief", help="token-budgeted context pack: search ∪ probe, floored, budget-filled")
     s.add_argument("query")
     s.add_argument("--budget", type=int, default=300, help="token budget, char/4 estimate (default 300)")
@@ -607,6 +682,10 @@ def main(argv: list[str] | None = None) -> int:
                                                     origin=a.origin, exclude_origin=a.exclude_origin)
             if gated:  # supplemental field: omitted when not gated, note when present (see ARCHITECTURE.md)
                 a._filler_gated = True
+            else:
+                # supplemental field: one ready-to-run follow-up line per search response
+                # (hits → show/probe; empty → retry suggestions). See ARCHITECTURE.md.
+                a._search_note = _search_note(store, a.query, rows, since_set=bool(a.since))
         elif a.cmd == "probe":
             rows = ret.probe(a.entity, limit=a.top, origin=a.origin, exclude_origin=a.exclude_origin)
         elif a.cmd == "show":
@@ -763,13 +842,18 @@ def main(argv: list[str] | None = None) -> int:
                         pass  # UNIQUE content collision or similar — extraction is best-effort
             print(json.dumps({"added": added}))
             return 0
-        out: dict = {"results": [_row(r, _stale_after) for r in rows], "count": len(rows)}
+        compact = a.cmd == "search" and getattr(a, "compact", False)
+        results = [_compact_line(r) for r in rows] if compact else [_row(r, _stale_after) for r in rows]
+        out: dict = {"results": results, "count": len(rows)}
         if total is not None:  # search only: full pool size, so callers can tell a window from the whole
             out["total"] = total
         if getattr(a, "_filler_gated", False):
             out["filler_gated"] = True
             out["note"] = ("query is pure filler (e.g. \"sure\", \"ok\") — the recall gate short-circuited "
-                           "the search; the skip is counted in stats' filler.skips_7d. Pass --no-filler-gate to force it.")
+                           "the search; the skip is counted in stats' filler.skips_7d. Pass --no-filler-gate "
+                           "to force it, or rephrase with the content words you need recalled.")
+        elif getattr(a, "_search_note", None):
+            out["note"] = a._search_note  # supplemental: one actionable line, present for every search response
         print(json.dumps(out))
         return 0
     except (KeyError, ValueError, sqlite3.Error) as exc:

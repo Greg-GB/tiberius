@@ -14,7 +14,7 @@ parentheses) plus a `fact_feedback` tool:
 
 | Tool | Action | What it does |
 |------|--------|--------------|
-| `memory_search` | `search` | FTS5 + rerank keyword lookup. Takes `--since` windows and category / origin pool filters. Pure-filler queries ("sure", "ok thanks") are short-circuited into a counted skip ([filler gate](filler-gate.md)). |
+| `memory_search` | `search` | FTS5 + rerank keyword lookup. Takes `--since` windows and category / origin pool filters. Pure-filler queries ("sure", "ok thanks") are short-circuited into a counted skip ([filler gate](filler-gate.md)). Every response carries a one-line `note` — a ready-to-run follow-up on hits (`show` / `probe`), retry advice on empty or gated results; `--compact` prints one triage line per hit (id \| category \| trust \| snippet). |
 | `memory_brief` | `brief` | The one-call context pack for a task: search ∪ entity probe, relevance-floored, whole facts only, budget-filled, with the window marker ([design](brief.md)). |
 | `memory_probe` | `probe` | Every fact linked to one entity (several names: union — any of them). |
 | `memory_show` | `show` | One fact by id — full content, entities with aliases, trust, counts. Read it before `update` or `remove` ([design](show.md)). |
