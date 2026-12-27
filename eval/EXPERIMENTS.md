@@ -23,17 +23,21 @@ here too — that is how a gap gets closed.
 ## 2026-12-27 — eval hardening: gap-mapped golden cases + known-gaps report
 
 **What was tried.** No retrieval change. The committed golden set (19 cases)
-covered only what retrieval already handles: all 13 lexical search cases were
-lexically close to their expected facts, there was one `reason` case, and no
-alias coverage. Added:
+covered only what retrieval already handles: all search cases were lexically
+close to their expected facts, there was one `reason` case, and no alias
+coverage. Added:
 
 - 8 gap-mapped gating cases to `eval/golden.json` (now 27): multi-entity
   `reason` intersection (`Bob` ∩ `Docker`), alias-resolved `reason`
   (`Session Cache` / `Redis`), alias canonicalization on the probe path
   (`Redis`), alias-mention search (`what runs on redis`), and four
-  multi-match disambiguation cases where the expected fact is not the top
-  lexical match (metrics engine, staging database, nightly worker, backup
-  rotation).
+  multi-match disambiguation cases with strong lexical competition (metrics
+  engine, staging database, nightly worker, backup rotation) — verified
+  against the printed top hits: in each, the expected fact is the #1 lexical
+  match under both FTS5 and Jaccard, with real competition in the top-3.
+  The pure not-top-hit class in this fixture is known_gaps case 4 (fact 13
+  ranked #2 behind fact 6 in the combined search), non-gating under the
+  @1-strict gate.
 - 2 synthetic fixture facts (`Session Cache aka Redis...`, `The session store...`)
   to exercise the AKA/alias path end-to-end.
 - `eval/known_gaps.json`: 4 non-gating cases measuring the documented gaps —

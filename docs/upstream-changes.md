@@ -116,6 +116,6 @@ The original repo is archived; the upstream project continues at
   `fact_store` surface (`docs/dreaming.md`).
 - **Quality gates**: the core test suite (runs anywhere — `python -m pytest -q`),
   the plugin unit tests, Hermes-provider tests (need a Hermes environment), and
-  a 19-query golden recall eval (`eval/`) that any retrieval change must not
-  regress (fixture baseline recall@1 19/19, recall@3 19/19).
+  a 27-query golden recall eval (`eval/`) that any retrieval change must not
+  regress (fixture baseline recall@1 27/27, recall@3 27/27).
 
