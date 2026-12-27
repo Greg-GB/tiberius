@@ -546,7 +546,9 @@ the release workflow publishes on `vX.Y.Z` tags.
   the same exact tokens, so a full-vector scan would discover nothing FTS
   missed (the upstream full-vector-scan mode was dropped with the bundle-rule
   refactor for the same reason). Semantic discovery (embeddings/LLM) is out
-  of scope for a local, no-network engine.
+  of scope for a local, no-network engine — a line that conflates network
+  dependence with semantic capability; an optional local embedder is
+  feasible but deferred, with reopen triggers in `docs/embedder-assessment.md`.
 - `hrr.snr_estimate` (bundle-capacity warning) is currently uncalled: the
   per-category bank bundling it guarded was removed with the write path. If
   on-the-fly ctx bundles over large fact sets start degrading, wire it into
