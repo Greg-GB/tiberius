@@ -1,6 +1,6 @@
 # Project facet: which project a fact belongs to
 
-Status: **unreleased** — one standalone doc per branch (no roadmap index).
+Status: **shipped** — v0.14.0 (2026-12-27). One standalone doc per branch (no roadmap index).
 
 ## Problem
 

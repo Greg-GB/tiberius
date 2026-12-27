@@ -114,6 +114,29 @@ The original repo is archived; the upstream project continues at
   drains the queue and runs the targeting pass. No new tables in the memory
   store, no new engine actions — the dreamer is the agent's own
   `fact_store` surface (`docs/dreaming.md`).
+- **Search next-step notes**: every `search` response carries a one-line
+  actionable follow-up — on hits, `show <id>` for the full row / `probe
+  "<entity>"` for structural recall; on misses, retry advice (full vocabulary
+  on empty results, the `--no-filler-gate` bypass + rephrase hint on
+  filler-gated ones); `--compact` prints one triage line per hit.
+- **Project facet**: `facts.project` records which project the caller was
+  working on — write-time stamping only (CLI `--project`; adapters resolve the
+  session directory's git `owner/name`, basename fallback), never inferred at
+  read time; `search`/`brief` filter by `project`/`exclude_project`, `stats`
+  breaks down by project (`docs/project-facet.md`).
+- **Reciprocal-rank fusion**: opt-in `fusion` knob — `rrf` ranks each signal
+  (FTS, entity composition, HRR) over the candidate pool and fuses by
+  Σ 1/(60+rank) before the trust × decay pass; a dropped signal redistributes
+  nothing (the weighted blend stays the default; the verdict is recorded in
+  `eval/EXPERIMENTS.md`).
+- **Backup + scheduled sweep**: `backup` — a consistent, integrity-verified
+  snapshot of the store + dream queue (SQLite backup API, never mutates the
+  live store); `backup-sweep` — the scheduled regime (engine-owned dest, 24 h
+  interval, keep-14 retention), triggered by the Pi extension on session start
+  and every settled turn (`docs/backup.md`).
+- **Board distill**: `distill` mines a board's done-notes into the store — the
+  evidence corpus becomes recallable project facts; user-invoked only,
+  transport-only (`docs/distill.md`).
 - **Quality gates**: the core test suite (runs anywhere — `python -m pytest -q`),
   the plugin unit tests, Hermes-provider tests (need a Hermes environment), and
   a 27-query golden recall eval (`eval/`) that any retrieval change must not

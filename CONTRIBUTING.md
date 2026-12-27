@@ -72,12 +72,12 @@ commits — this repo has no `Co-authored-by:` trailer convention.
   (`.github/workflows/release.yml`) — no UI clicks. Release notes act as
   the changelog; there is no separate CHANGELOG file.
 - Bump the version in **all** places together at release time — one semantic
-  version across eight spots: `pyproject.toml` (the single source of truth),
+  version across nine spots: `pyproject.toml` (the single source of truth),
   `plugin.yaml`, `package.json` (root pi manifest), `opencode/package.json`,
   `pi/package.json`, both npm lockfiles (two spots each: the top-level
-  `version` and the `packages."."` entry), and the README's pi install pin
-  (`git:github.com/Greg-GB/tiberius@vX.Y.Z`). Run
-  `python3 scripts/bump_version.py X.Y.Z`: it verifies all seven files agree
+  `version` and the `packages."."` entry), the README's pi install pin
+  (`git:github.com/Greg-GB/tiberius@vX.Y.Z`), and docs/pi.md's install pin. Run
+  `python3 scripts/bump_version.py X.Y.Z`: it verifies all nine files agree
   with pyproject.toml (aborts on drift), rewrites them, and re-verifies —
   lockfile dependency entries sit deeper in the indent and are structurally
   unreachable. The release workflow only guards tag ↔ `pyproject.toml`; the

@@ -1,6 +1,6 @@
 # Embedder assessment: optional local semantic discovery
 
-Status: **unreleased** — one standalone doc per branch (no roadmap index).
+Status: **shipped** — v0.14.0 (2026-12-27). One standalone doc per branch (no roadmap index).
 This is an assessment doc: no code ships with it, no model files, no new
 dependency; the proceed/defer decision lands at PR review.
 

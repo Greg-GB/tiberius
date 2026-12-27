@@ -9,7 +9,7 @@ Usage:
     python3 scripts/bump_version.py            # show the current version
     python3 scripts/bump_version.py 0.9.0      # bump every file to 0.9.0
 
-Files synced (eight):
+Files synced (nine):
     pyproject.toml          version = "X.Y.Z"
     plugin.yaml             version: X.Y.Z
     package.json            "version" (root pi package manifest)
@@ -21,6 +21,7 @@ Files synced (eight):
                             deeper in the indent, e.g. iconv-lite)
     README.md               the pi install pin
                             (git:github.com/Greg-GB/tiberius@vX.Y.Z)
+    docs/pi.md              the pi install pin (same form)
 
 The script refuses to run when the files are not already in sync with
 pyproject.toml (drift is the bug this exists to prevent), and re-verifies
@@ -45,6 +46,7 @@ FILES = [
     ("opencode/package-lock.json", "lockfile"),
     ("pi/package-lock.json", "lockfile"),
     ("README.md", "readmepin"),
+    ("docs/pi.md", "readmepin"),
 ]
 
 
