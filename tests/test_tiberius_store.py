@@ -16,6 +16,7 @@ import threading
 
 import pytest
 
+from hermes_plugin_tiberius import holographic
 from hermes_plugin_tiberius.store import BROAD_PROMOTION_CAP, MemoryStore
 
 @pytest.fixture(autouse=True)
@@ -889,7 +890,8 @@ def test_merge_unions_content_trust_tags_entities(tmp_path):
     assert store.get_fact(frm) is None
     assert _entities_of(store, frm) == set()  # its links are gone, not dangling
     vec = store._conn.execute("SELECT hrr_vector FROM facts WHERE fact_id = ?", (into,)).fetchone()[0]
-    assert vec  # recomputed for the merged content
+    if holographic._HAS_NUMPY:  # vector writes are numpy-only; the merge-behavior
+        assert vec  # assertions above run bare (AGENTS.md invariant #4)
     store.close()
 
 
