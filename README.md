@@ -308,6 +308,8 @@ OpenCode and Pi adapters shell out to `python3`). CPython ships the `sqlite3`
 module, which is the engine Tiberius reads and writes with — **there is no
 separate SQLite to install**: the store is a file, not a service.
 
+CI exercises Python 3.11–3.14 on Ubuntu 24.04; Windows is not exercised in CI.
+
 Getting Python, if you don't have it:
 
 - macOS: `brew install python`
