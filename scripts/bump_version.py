@@ -7,6 +7,7 @@ and rewrites them to the new version in one pass.
 
 Usage:
     python3 scripts/bump_version.py            # show the current version
+    python3 scripts/bump_version.py --check    # verify every file agrees (CI runs this)
     python3 scripts/bump_version.py 0.9.0      # bump every file to 0.9.0
 
 Files synced (nine):
@@ -109,7 +110,27 @@ def write_version(rel: str, kind: str, old: str, new: str) -> None:
     (ROOT / rel).write_text(text, encoding="utf-8")
 
 
+def check() -> int:
+    """Verify-only mode (what CI runs): every file must carry the pyproject version.
+
+    Reuses the same FILES list and file_version() probes as the bump path, so
+    the check can never drift from what the script writes. Exit 1 on any
+    disagreement, naming the files.
+    """
+    cur = current_version()
+    drift = [rel for rel, kind in FILES if file_version(rel, kind, cur) is None]
+    if drift:
+        print(f"version drift: {len(drift)} file(s) are not at {cur}:")
+        for rel in drift:
+            print(f"  - {rel}")
+        return 1
+    print(f"all {len(FILES)} version-bearing files agree: {cur}")
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "--check":
+        return check()
     cur = current_version()
     if len(sys.argv) != 2:
         print(f"current version: {cur}")
