@@ -8,7 +8,7 @@
 Local SQLite memory engine: structured facts with trust scoring and
 feedback training, FTS5 search, entity-graph compositional retrieval with
 HRR vector reranking, and a skill catalog. Harness-agnostic core with one
-adapter per harness — **no network, no service**: every harness runs the
+adapter per harness — **no server, no service**: every harness runs the
 engine locally against its own DB file.
 
 Tiberius is a fork of [hermes-plugin-holographic](https://github.com/NousResearch/hermes-plugin-holographic)
@@ -32,8 +32,10 @@ before you trust it with your data.
 
 ## Why this exists
 
-- **Completely local.** Everything lives in one SQLite file on your machine. No network calls,
-  no cloud, no API keys, no telemetry — your memory never leaves the box.
+- **Completely local.** Everything lives in one SQLite file on your machine — no cloud, no
+  API keys, no telemetry. The engine makes no network calls; the only network surfaces
+  tiberius ships are the two user-invoked capture commands (`distill`, `flywheel`), which
+  fetch only from URLs you supply — see "Where 'local' ends" below.
 - **Free.** MIT-licensed, stdlib-only core (NumPy optional), nothing to bill per token or
   per seat.
 - **Multiple harnesses, one memory model.** A single harness-agnostic core with one thin
@@ -53,6 +55,14 @@ of the store, not of the conversation. The egress boundary belongs to the
 harness — the same one any context-injecting memory tool has — stated here so
 no caller over-trusts the "local" label (the full statement:
 [ARCHITECTURE.md](ARCHITECTURE.md), Adapters section).
+
+The ingest side has its own boundary: the only network surfaces tiberius
+ships are the two user-invoked capture commands — `distill` (a read-only GET
+of a board's notes at a URL you pass) and `flywheel` (a read-only GET of the
+Cursus journal at `$CURSUS_BASE_URL` you configure; the `--journal-db` local
+path uses no network). Both are caller-directed, neither has a hardcoded
+host, neither runs unattended — [SECURITY.md](SECURITY.md) carries the same
+inventory.
 
 ## How it works
 

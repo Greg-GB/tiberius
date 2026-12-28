@@ -24,8 +24,13 @@ the rules below). The invariants that actually matter:
    in every environment; provider tests (which import Hermes-environment
    modules) are skipped outside one — see `tests/conftest.py`. Never add
    network calls to tests.
-5. **No secrets, no network.** This is a local-memory project. Nothing here
-   may phone home; do not add telemetry, update checks, or external endpoints.
+5. **No secrets, no network in the engine.** This is a local-memory project.
+   The engine and the recall path make no network calls; do not add telemetry,
+   update checks, or external endpoints. The two sanctioned exceptions are
+   `distill` and `flywheel` — user-invoked capture tools that fetch only from
+   caller-supplied URLs (docs/distill.md, docs/flywheel.md): do not extend
+   them to new hosts, do not rip them out, and keep their tests stubbed (no
+   real network in tests).
 6. **Commits and PRs.** Normal commits, author is the actual human (or their
    GitHub noreply identity). No `Co-authored-by:` trailer convention in this
    repo — agent-assisted work is committed like anything else. Work lands via

@@ -1,7 +1,10 @@
 # Contributing
 
-Thanks for taking a look. Tiberius is a local memory engine — nothing here
-talks to the network, and no test should make it do so.
+Thanks for taking a look. Tiberius is a local memory engine — the engine and
+the recall path make no network calls (the two user-invoked capture commands
+`distill` / `flywheel` fetch only from caller-supplied URLs —
+docs/distill.md, docs/flywheel.md), and no test should make a real network
+call.
 
 ## Quickstart
 
