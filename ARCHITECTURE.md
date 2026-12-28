@@ -232,8 +232,9 @@ user text into candidate facts — one match per category:
 **The recall trust boundary.** Every adapter below puts recalled facts into
 the calling harness's model context — Hermes via `prefetch`, OpenCode via the
 `context` hook, Pi via section injection, CLI callers via their own plumbing.
-The engine itself makes no network calls (invariant #5): a recall queries the
-local store and returns rows. But the returned rows are *for* the harness's
+The engine itself makes no network calls (invariant #5; the only shipped
+network surfaces are the caller-directed `distill`/`flywheel` capture tools):
+a recall queries the local store and returns rows. But the returned rows are *for* the harness's
 model — when that model is hosted, the recalled content crosses to its
 provider. "Local" describes the store, not the recall path; the egress
 boundary belongs to the harness, and it is the same one any context-injecting

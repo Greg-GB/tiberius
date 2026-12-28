@@ -59,8 +59,12 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported by opening a GitHub issue with a `[conduct]` label. All complaints
-will be reviewed and investigated promptly and fairly.
+reported by opening an issue titled **"Conduct report"** — please include
+**no details** in the issue or in any comments. The maintainer will contact
+you privately to collect the report, apply the `conduct` label, and delete
+the issue so the report itself is never made public. Conduct issues are
+never discussed in public comments. All complaints will be reviewed and
+investigated promptly and fairly.
 
 All community leaders are expected to respect and support reporters of
 misconduct.
