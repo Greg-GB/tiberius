@@ -155,14 +155,15 @@ Details: [Prerequisites](#prerequisites).
 ### CLI (one-liner or pipx)
 
 ```sh
-curl -fsSL https://byram.ai/install/tiberius | sh
+curl -fsSL https://raw.githubusercontent.com/Greg-GB/tiberius/main/install.sh | sh
 ```
 
 Installs the `tiberius` CLI with pipx (a private venv under `~/.local`
-as fallback); no compiler, Python 3.11+. The same script is committed at
-[`install.sh`](install.sh) in this repo — run it with `sh install.sh`.
-Pin a version with `TIBERIUS_VERSION=vX.Y.Z`; choose the install root
-with `PREFIX=...`.
+as fallback); no compiler, Python 3.11+. This is the script committed at
+[`install.sh`](install.sh) in this repo — review it first, or run it
+locally with `sh install.sh`. The `byram.ai/install/tiberius` mirror
+serves the same script. Pin a version with `TIBERIUS_VERSION=vX.Y.Z`;
+choose the install root with `PREFIX=...`.
 
 ### Hermes
 
@@ -328,8 +329,9 @@ Optional:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) — the one rule that matters: retrieval
 changes must not regress the golden eval (fixture baseline recall@1 27/27,
-recall@3 27/27). AI coding agents: [AGENTS.md](AGENTS.md). Security policy:
-[SECURITY.md](SECURITY.md).
+recall@3 27/27). Usage questions and troubleshooting: the **Question /
+support** issue template. AI coding agents: [AGENTS.md](AGENTS.md). Security
+policy: [SECURITY.md](SECURITY.md).
 
 ## Development
 

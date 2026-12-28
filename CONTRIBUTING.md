@@ -6,6 +6,10 @@ the recall path make no network calls (the two user-invoked capture commands
 docs/distill.md, docs/flywheel.md), and no test should make a real network
 call.
 
+Not sure whether something is a bug? Open an issue with the **Question /
+support** template — usage questions and "does this work with …?" are
+welcome there. Bug reports and feature requests have their own templates.
+
 ## Quickstart
 
 ```bash

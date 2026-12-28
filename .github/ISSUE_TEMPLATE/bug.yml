@@ -23,6 +23,7 @@ body:
       options:
         - Hermes (in-process plugin)
         - OpenCode (TS plugin)
+        - Pi (native extension)
         - CLI only
         - Other
     validations:

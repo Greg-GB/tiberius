@@ -6,5 +6,12 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+  # pip: the engine's single runtime dependency (numpy). Bumps stay inside
+  # the numpy>=1.26,<3 bound in pyproject.toml — the upper bound exists for
+  # Hermes dep resolution and must not be loosened blindly.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: monthly
   # npm: typecheck-only dev dependencies, host supplies the runtime —
   # updates are manual (see package-lock.json), not automated.
