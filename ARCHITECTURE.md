@@ -530,10 +530,12 @@ the release workflow publishes on `vX.Y.Z` tags.
 4. **Tests monkeypatch private names** (`_opened_db`, `_load_config`). If
    you rename internals, the provider tests break by design — that coupling
    is intentional (it pins the config-load path).
-5. **Version lives in three places** (`pyproject.toml`, `plugin.yaml`,
-   `opencode/package.json`) — plus the roots of `opencode/package-lock.json`
-   and `pi/package.json` + `pi/package-lock.json` (the extensions mirror the
-   core version). Bump all at release time.
+5. **Version lives in nine files** — `pyproject.toml` (the single source of
+   truth), `plugin.yaml`, the root `package.json`, `opencode/package.json`,
+   `pi/package.json`, both npm lockfiles (top-level + `packages."."` entry),
+   and the README + docs/pi.md install pins. Never hand-edit: release day runs
+   `scripts/bump_version.py X.Y.Z` (syncs all nine, refuses to run on drift),
+   and CI runs `scripts/bump_version.py --check` on every PR.
 6. **WAL fallback:** some filesystems (NFS, overlay) don't support WAL;
    `_connect` falls back to DELETE journal. Don't 'fix' the fallback away.
 7. **FTS is external-content**: delete/insert triggers are part of the

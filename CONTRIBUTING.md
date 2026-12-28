@@ -84,7 +84,9 @@ commits — this repo has no `Co-authored-by:` trailer convention.
   with pyproject.toml (aborts on drift), rewrites them, and re-verifies —
   lockfile dependency entries sit deeper in the indent and are structurally
   unreachable. The release workflow only guards tag ↔ `pyproject.toml`; the
-  script covers the rest.
+  script covers the rest — and its verify-only mode (`python3
+  scripts/bump_version.py --check`) is what the tests workflow runs on every
+  PR, so drift can't land on main.
 - A release PR is **not** version-bump-only. In the same commit it also
   lands:
   - the feature design doc's `Status:` line, flipped from `unreleased` to
