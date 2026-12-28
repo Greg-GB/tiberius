@@ -1,0 +1,37 @@
+name: Question / support
+description: How do I…? Does this work with…? Usage, configuration, or troubleshooting help.
+labels: [question]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do
+      description: The task or query, and what you expected Tiberius to do.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried
+      description: Commands you ran (CLI or harness) and what came back. Scrub anything personal before pasting — this repo is public.
+    validations:
+      required: false
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Harness
+      options:
+        - Hermes (in-process plugin)
+        - OpenCode (TS plugin)
+        - Pi (native extension)
+        - CLI only
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Python version, numpy installed (yes/no), OS, and how Tiberius was installed (git clone / pipx / hermes plugin).
+    validations:
+      required: false

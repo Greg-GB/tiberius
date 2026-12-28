@@ -1,8 +1,9 @@
 #!/bin/sh
 # Canonical install script for tiberius — local agent memory layer.
-# Hosted mirror: https://byram.ai/install/tiberius (keep the two in sync;
-# this repo copy is the source of truth).
+# This repo copy is the source of truth; the canonical one-liner runs it
+# from GitHub:
 #   curl -fsSL https://raw.githubusercontent.com/Greg-GB/tiberius/main/install.sh | sh
+# Hosted mirror: https://byram.ai/install/tiberius (keep the two in sync).
 # env knobs: TIBERIUS_VERSION (default: repo tip) · PREFIX (default: ~/.local)
 # Source: this repo (Python 3.11+). No binary, no compiler.
 set -eu
