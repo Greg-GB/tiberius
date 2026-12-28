@@ -32,6 +32,6 @@ body:
     id: env
     attributes:
       label: Environment
-      description: Python version, numpy installed (yes/no), OS, and whether the DB was created by a different Tiberius version.
+      description: Run `tiberius --version` (or `python3 -m tiberius.cli --version`) and paste the output — it carries the Python and numpy versions — plus your OS and whether the DB was created by a different Tiberius version.
     validations:
       required: false

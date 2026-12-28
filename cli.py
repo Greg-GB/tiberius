@@ -1,6 +1,7 @@
 """Harness-agnostic CLI: the same core the Hermes plugin uses, callable from any harness.
 
 Usage (repo dir importable as package ``tiberius``, i.e. its PARENT on PYTHONPATH):
+  python3 -m tiberius.cli --version           # tiberius X.Y.Z (python A.B.C, numpy V)
   python3 -m tiberius.cli [--db PATH] search "query" [--top N] [--category C] [--categories C ...] [--exclude-category C] [--min-trust T]
   python3 -m tiberius.cli [--db PATH] brief "query" [--budget N] [--floor T] [--top N] [--categories C ...] [--exclude-category C]
   python3 -m tiberius.cli [--db PATH] drift "project" [--since S] [--budget N] [--top N] [--support T]
@@ -786,10 +787,54 @@ def _distill(a: argparse.Namespace, store: MemoryStore) -> dict:
     return harvest(notes, store, a.board, since=a.since, dry_run=a.dry_run)
 
 
+class _VersionAction(argparse.Action):
+    """Lazy --version: the payload (incl. the numpy import) is computed only
+    when the flag is used, never on ordinary CLI invocations."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(_version_string())
+        parser.exit(0)
+
+
+def _version_string() -> str:
+    """`--version` payload: tiberius version + the environment bug reports ask for.
+
+    Resolution chain: installed dist metadata -> plugin.yaml next to this
+    file (the zero-install clone path; plugin.yaml is not wheel package-data,
+    so a pip-installed copy lacks it — metadata covers that case) ->
+    "unknown". numpy is optional: reported, never required.
+    """
+    v = None
+    try:
+        from importlib.metadata import PackageNotFoundError, version as _dist_version
+        try:
+            v = _dist_version("hermes-plugin-tiberius")
+        except PackageNotFoundError:
+            pass
+    except ImportError:  # pragma: no cover — importlib.metadata ships with 3.8+
+        pass
+    if v is None:
+        try:
+            m = re.search(r"^version:\s*(\S+)",
+                          (Path(__file__).resolve().parent / "plugin.yaml").read_text(encoding="utf-8"),
+                          re.MULTILINE)
+            v = m.group(1) if m else "unknown"
+        except OSError:
+            v = "unknown"
+    try:
+        import numpy
+        np = numpy.__version__
+    except ImportError:
+        np = "not installed"
+    return f"tiberius {v} (python {sys.version.split()[0]}, numpy {np})"
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="tiberius")
     p.add_argument("--db", help="SQLite path (default: $TIBERIUS_DB or ~/.tiberius/memory.db)")
     p.add_argument("--dream-db", help="dream mark store path (default: $TIBERIUS_DREAM_DB or $HERMES_HOME/dream.db)")
+    p.add_argument("--version", action=_VersionAction, nargs=0,
+                   help="print the tiberius version + python/numpy and exit")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("search", help="FTS5 + rerank keyword search")

@@ -27,14 +27,19 @@ suite on 3.12–3.14; Ubuntu 24.04 only (Windows is not exercised in CI).
 - **Core** tests run anywhere with pytest alone: `python -m pytest -q`.
 - **Doc links**: `python3 scripts/check_docs.py` — every relative link and
   anchor in the markdown tree must resolve (CI runs it on every push).
+- **Leak scan**: `bash scripts/leak-scan.sh` (CI runs it on every push).
+  Optional: `pip install pre-commit && pre-commit install` wires the
+  staged-files variant (`scripts/leak-scan.sh --staged`) into your commits.
 - **Provider** tests import Hermes core (`agent`, `hermes_cli`, ...) and only
   run in an environment where Hermes is installed; `tests/conftest.py` skips
   their collection outside one, so the plain command above stays green.
 - **Provider tests are not part of CI** (their dependency is not available
-  in public CI) — a green CI build does not cover `provider.py`. Provider
-  changes are gated by a local run in a Hermes environment: `python -m
-  pytest -q` there (the `HERMES_AGENT_REPO` recipe is in the
-  `tests/conftest.py` docstring).
+  in public CI) — a green CI build covers `provider.py` only at import
+  level: `tests/test_tiberius_provider_import.py` stubs the four Hermes
+  modules provider.py imports at top level, and runs in bare environments
+  too. Behavioral coverage still requires a local run in a Hermes
+  environment: `python -m pytest -q` there (the `HERMES_AGENT_REPO` recipe
+  is in the `tests/conftest.py` docstring).
 
 ## Quality gate (non-negotiable for retrieval changes)
 

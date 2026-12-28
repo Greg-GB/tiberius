@@ -24,6 +24,7 @@ The verb groups, at a glance (full syntax below):
 The repo dir must be importable as package `tiberius` (its parent on `PYTHONPATH`), then:
 
 ```bash
+python3 -m tiberius.cli --version   # tiberius X.Y.Z (python A.B.C, numpy V|not installed)
 python3 -m tiberius.cli --db PATH search "query" [--top N] [--since S]
 python3 -m tiberius.cli --db PATH probe "entity" [entity ...]
 python3 -m tiberius.cli --db PATH show <fact_id>

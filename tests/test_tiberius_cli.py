@@ -1058,3 +1058,14 @@ def test_cli_backup_sweep_reports_an_unwritable_dest(tmp_path, capsys):
     blocker.write_text("x")  # a FILE where the dest's parent must be a dir
     out = _run(capsys, "--db", db, "backup-sweep", "--dest", str(blocker / "backups"), "--no-dream")
     assert out["swept"] is False and "error" in out
+
+
+def test_cli_version_flag(capsys):
+    """--version: exit 0, stdout carries the tiberius version + python + numpy
+    state — the exact environment block the bug template asks for."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("tiberius ")
+    assert "(python " in out and "numpy" in out

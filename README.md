@@ -346,7 +346,8 @@ Run the eval with a Python that has numpy for the full and hrr-off modes;
 without numpy the script runs the degraded mode (FTS + Jaccard, no HRR) —
 the committed baseline is 27/27 in every mode. Pass a
 DB path to eval against your own live store. Provider tests need a Hermes
-environment ([CONTRIBUTING.md](CONTRIBUTING.md) explains the CI gap). The
+environment — with one import-level smoke test that runs everywhere
+([CONTRIBUTING.md](CONTRIBUTING.md) explains the CI gap). The
 fixture is synthetic data owned by this repo — never edited to chase a
 ranking. Deep dive for anyone changing the code:
 [ARCHITECTURE.md](ARCHITECTURE.md).
