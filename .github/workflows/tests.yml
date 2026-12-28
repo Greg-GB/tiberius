@@ -52,6 +52,30 @@ jobs:
       - name: Docs links + anchors
         run: python scripts/check_docs.py
 
+  # Python-version coverage above the floor. Additive by design: the
+  # protect-main ruleset requires the exact check name `tests`, and matrix
+  # jobs report as `tests-matrix (3.12)` etc. — a matrix on the `tests` job
+  # itself would never satisfy the ruleset. fail-fast: false so one bad
+  # version doesn't mask the others. The gates (leak-scan, version
+  # consistency, docs links) live in `tests` only — version-independent.
+  tests-matrix:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install deps
+        run: python -m pip install -q pytest "numpy>=1.26,<3"
+      - name: Core test suite
+        run: python -m pytest -q
+      - name: Golden eval (fixture)
+        run: python eval/run_eval.py
+
   plugin:
     runs-on: ubuntu-24.04
     steps:

@@ -19,7 +19,8 @@ pip install "numpy>=1.26,<3"  # optional: HRR reranking (keyword mode without it
 python -m pytest -q
 ```
 
-Python 3.11+.
+Python 3.11+ — the CI floor. The `tests-matrix` job additionally runs the
+suite on 3.12–3.14; Ubuntu 24.04 only (Windows is not exercised in CI).
 
 ## Tests
 
