@@ -32,6 +32,6 @@ body:
     id: env
     attributes:
       label: Environment
-      description: Python version, numpy installed (yes/no), OS, and how Tiberius was installed (git clone / pipx / hermes plugin).
+      description: Run `tiberius --version` (or `python3 -m tiberius.cli --version`) and paste the output, plus your OS and how Tiberius was installed (git clone / pipx / hermes plugin).
     validations:
       required: false

@@ -1,0 +1,13 @@
+# Optional local hook: run the leak scanner against the staged snapshot
+# before each commit — leaks get caught before they exist, not in CI.
+# Install once:  pip install pre-commit && pre-commit install
+# CI runs the full-tree scan regardless (scripts/leak-scan.sh in
+# .github/workflows/tests.yml); this hook is the early-warning version.
+repos:
+  - repo: local
+    hooks:
+      - id: leak-scan
+        name: leak scan (staged files)
+        entry: bash scripts/leak-scan.sh --staged
+        language: system
+        pass_filenames: false

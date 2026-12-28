@@ -22,7 +22,9 @@
 #            never in this committed script.
 #
 # `--self-test` proves detection + exclusion against fixture git repos; CI
-# runs it, so a broken scanner can never pass silently.
+# runs it, so a broken scanner can never pass silently. `--staged` narrows
+# discovery to the staged snapshot for the optional pre-commit hook (empty
+# staging area = clean, not an error); CI keeps running the full-tree scan.
 #
 # Fixture law: tests/eval fixtures that intentionally carry token/IP-shaped
 # content use RFC 5737 documentation addresses (192.0.2.0/24 etc.) and
@@ -35,11 +37,17 @@ cd "$(dirname "$0")/.." || exit 2
 # Private IP ranges (RFC1918), secret shapes, transcript markers. No personal values.
 GENERIC='10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN[^-]*PRIVATE KEY-----|KEYWORD_REDACTED'
 
-# The scan surface: tracked/staged files only (what would ship), minus the
-# scanner itself + its local patterns file. git ls-files honors .gitignore, so
-# host-local material never enters the surface.
+# The scan surface: tracked files (default) or the staged snapshot
+# (--staged) — what would ship — minus the scanner itself + its local
+# patterns file. git ls-files honors .gitignore, so host-local material never
+# enters the surface.
+EXCLUDED='^scripts/leak-scan\.sh$|^scripts/leak-patterns\.local$'
 list_files() { # $1 = repo root
-  git -C "$1" ls-files | grep -v -e '^scripts/leak-scan\.sh$' -e '^scripts/leak-patterns\.local$'
+  if [ "$STAGED" = "1" ]; then
+    git diff --cached --name-only --diff-filter=ACMRT | grep -v -E "$EXCLUDED" || true
+  else
+    git -C "$1" ls-files | grep -v -E "$EXCLUDED" || true
+  fi
 }
 
 # Run one grep pass over the surface. $1 root, $2 flag string (-n or -ni),
@@ -160,10 +168,29 @@ self_test() {
   return "$status"
 }
 
-if [ "${1:-}" = "--self-test" ]; then
-  self_test
-  exit $?
-fi
+STAGED=0
+case "${1:-}" in
+  --self-test)
+    self_test
+    exit $?
+    ;;
+  --staged)
+    # Pre-commit mode: scan only the staged snapshot. An empty (or fully
+    # exempt) staging area is a legitimate "nothing to scan" — clean, not an
+    # error. Fail-closed semantics for the scans themselves are unchanged.
+    STAGED=1
+    if [ -z "$(list_files .)" ]; then
+      echo ">> leak-scan --staged: no scannable staged files - nothing to scan"
+      exit 0
+    fi
+    ;;
+  "")
+    ;;
+  *)
+    echo "usage: leak-scan.sh [--self-test | --staged]" >&2
+    exit 2
+    ;;
+esac
 
 status=0
 
