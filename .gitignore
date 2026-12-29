@@ -23,3 +23,8 @@ build/
 skills/pi/*
 !skills/pi/tiberius-dreaming/
 flywheel-reports/
+# Git worktrees under the work protocol (.worktrees/<task>): a worktree is a
+# separate checkout with its own index, so ignoring this directory keeps the
+# main checkout's status clean while worktrees are in flight. `git worktree`
+# itself is unaffected — its metadata lives in .git/worktrees/.
+.worktrees/
