@@ -283,6 +283,7 @@ rationale, and the gates.
 | [staleness](docs/staleness.md) | age annotation on recall rows |
 | [episodic-convention](docs/episodic-convention.md) | storing dated decisions and events |
 | [auto-extract](docs/auto-extract.md) | broad declarative harvesting (opt-in) |
+| [distill](docs/distill.md) | board done-note capture; a board integration is available with [Liaisely](https://github.com/Greg-GB/liaisely) |
 | [flywheel](docs/flywheel.md) | the Cursus journal learning loop: recurring failures -> rules + evals |
 
 **Store operations**
