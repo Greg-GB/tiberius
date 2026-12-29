@@ -1,7 +1,7 @@
 """Hybrid keyword/BM25 retrieval for the memory store: FTS5 candidates reranked with
 Jaccard similarity and HRR vector similarity, trust-weighted (ported from KIK memory_agent.py).
-The three signals fuse by weighted blend (default) or reciprocal-rank fusion (fusion="rrf",
-LIA-1366 — scale-free, no weight redistribution when a signal drops out)."""
+The three signals fuse by weighted blend (default) or reciprocal-rank fusion (fusion="rrf" —
+scale-free, no weight redistribution when a signal drops out)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from . import holographic as hrr
 from .store import _parse_since
 
 _FACT_COLUMNS = "fact_id, content, category, tags, trust_score, retrieval_count, helpful_count, created_at, updated_at"
-# Reciprocal-rank fusion constant (LIA-1366, fusion="rrf" only): the standard RRF k,
+# Reciprocal-rank fusion constant (fusion="rrf" only): the standard RRF k,
 # flattening rank gaps so a candidate at rank 1 isn't catastrophically better than rank 2.
 _RRF_K = 60
 _ROLE_ENTITY, _ROLE_CONTENT = hrr.ROLE_ENTITY, hrr.ROLE_CONTENT
@@ -98,7 +98,7 @@ class FactRetriever:
         # place where the combination could be made.
         self.telemetry = telemetry and not store.read_only
         self.hrr_dim = hrr_dim if hrr_dim is not None else store.hrr_dim  # store dim is the truth for existing blobs
-        # Score fusion (LIA-1366): "blend" (default) is the historical weighted score
+        # Score fusion: "blend" (default) is the historical weighted score
         # blend; "rrf" fuses per-signal ranks (scale-free — see _rrf_rerank). The knob
         # defaults to today's blend: zero behavior change unless a config opts in.
         if fusion not in ("blend", "rrf"):
@@ -318,7 +318,7 @@ class FactRetriever:
                 project: str | None = None, exclude_project: str | None = None) -> list[dict]:
         with self.store._lock:  # retriever reads must not interleave with a store writer on the shared connection
             """FTS5 candidates (limit*3) → Jaccard + HRR rerank (fused by weighted blend, or by
-            reciprocal-rank fusion when fusion="rrf" — LIA-1366) → trust weighting → optional
+            reciprocal-rank fusion when fusion="rrf") → trust weighting → optional
             temporal decay 0.5^(age_days / half_life). Returns fact dicts with 'score', sorted desc."""
             # Discovery passes — candidate generation only. Ranking still scores the ORIGINAL
             # query (Jaccard + HRR), and the prefix fallback fires only when the exact pass
@@ -367,7 +367,7 @@ class FactRetriever:
             return results
 
     def _rrf_rerank(self, candidates: list, query: str, query_tokens: list) -> None:
-        """Reciprocal-rank fusion (LIA-1366): rank each signal over the candidate pool, fuse by
+        """Reciprocal-rank fusion: rank each signal over the candidate pool, fuse by
         sum of 1/(k+rank), then trust × decay — the same post-multiplication blend applies.
         Scale-free by construction: the three signal scales (normalized FTS rank, token Jaccard,
         HRR cosine) never meet, so there is nothing to normalize and no weight redistribution

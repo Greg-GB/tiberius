@@ -637,7 +637,7 @@ export function factIdOfLine(line: string): number | undefined {
 
 /**
  * Apply a fact change to the session's injected fact lines so the section
- * stops carrying stale content (LIA-1100): memory_update passes the new
+ * stops carrying stale content: memory_update passes the new
  * content (the line is replaced in place); remove/supersede/merge pass no
  * content (the line is retracted — the fact has left recall). The line keeps
  * its position, and the fact stays in seenFacts either way, so a retracted

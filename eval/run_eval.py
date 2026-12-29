@@ -25,7 +25,7 @@ Two sections:
           way — the source of the historical 18/19 warning in #66.) The
           script reports whichever modes are runnable on the current python.
           TIBERIUS_EVAL_FUSION=rrf reruns the same modes under reciprocal-rank
-          fusion (LIA-1366 experiment; blend stays the default). Under rrf the
+          fusion (the experiment; blend stays the default). Under rrf the
           hrr-off/degraded modes drop the HRR term from the fusion with no
           weight redistribution — that is the experiment's mode-agnostic
           property, not a config difference.
@@ -63,7 +63,7 @@ for name in ("holographic", "store", "retrieval"):
     mod = iu.module_from_spec(spec); sys.modules[f"tiberius_eval.{name}"] = mod; spec.loader.exec_module(mod)
 MemoryStore = sys.modules["tiberius_eval.store"].MemoryStore
 FactRetriever = sys.modules["tiberius_eval.retrieval"].FactRetriever
-# Score-fusion knob for experiments (LIA-1366): "blend" (default, the committed
+# Score-fusion knob for experiments: "blend" (default, the committed
 # baseline) or "rrf". Record rrf runs in eval/EXPERIMENTS.md.
 FUSION = os.environ.get("TIBERIUS_EVAL_FUSION", "blend")
 extract_statements = sys.modules["tiberius_eval.store"].extract_statements
@@ -193,7 +193,7 @@ def main():
         # near-tie breaks cleanly under SQLite 3.46; an earlier SQLite broke it
         # the other way — the historical 18/19 warning from #66). Under
         # fusion=rrf there is no redistribution: the HRR term is simply absent
-        # from the fusion (LIA-1366's mode-agnostic property).
+        # from the fusion (the experiment's mode-agnostic property).
         print("WARNING: numpy not importable — running search in degraded mode (FTS + Jaccard, no HRR).")
         print(f"== search (degraded, no numpy, fusion={FUSION}) ==")
         r_fb = FactRetriever(MemoryStore(db_path=tmp, hrr_dim=1024), fusion=FUSION)

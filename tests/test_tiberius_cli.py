@@ -36,7 +36,7 @@ def test_cli_search_reports_total_pool(tmp_path, capsys):
 
 
 def test_cli_search_fusion_config_from_store_adjacent_pi_json(tmp_path, capsys):
-    """The fusion knob (LIA-1366) is a store-adjacent pi.json key: "rrf" opts
+    """The fusion knob is a store-adjacent pi.json key: "rrf" opts
     in, anything unrecognized falls back to blend rather than failing the
     command. The two modes score with different formulas, so the score gap
     proves the config reached the retriever — and the fallback scores exactly
@@ -848,7 +848,7 @@ def test_cli_rows_carry_age_and_stale(tmp_path, capsys):
 
 
 def test_cli_backup_produces_a_restorable_copy(tmp_path, capsys, monkeypatch):
-    """backup (LIA-975): a consistent copy of the store via SQLite's online backup
+    """backup: a consistent copy of the store via SQLite's online backup
     API — finalized to a single self-contained file, and restorable: the fact count
     and a sample query survive a bare copy of the backup."""
     import os
@@ -880,7 +880,7 @@ def test_cli_backup_produces_a_restorable_copy(tmp_path, capsys, monkeypatch):
 
 
 def test_cli_backup_includes_the_dream_queue(tmp_path, capsys, monkeypatch):
-    """backup also copies the dream queue when one exists (LIA-975); --no-dream
+    """backup also copies the dream queue when one exists; --no-dream
     backs up the memory store alone."""
     db = str(tmp_path / "m.db")
     dream = str(tmp_path / "dream.db")
@@ -899,7 +899,7 @@ def test_cli_backup_includes_the_dream_queue(tmp_path, capsys, monkeypatch):
     assert [b["kind"] for b in out2["backups"]] == ["memory"]
 
 
-# --- backup-sweep: the scheduled half of the backup story (LIA-1342) ----------
+# --- backup-sweep: the scheduled half of the backup story ---------------------
 
 def _sweep_env(monkeypatch):
     """Keep the environment out of the sweep tests: the dream queue is not the

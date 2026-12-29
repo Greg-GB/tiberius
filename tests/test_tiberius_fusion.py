@@ -1,4 +1,4 @@
-"""Score-fusion knob tests (LIA-1366): reciprocal-rank fusion ("rrf") vs. the
+"""Score-fusion knob tests: reciprocal-rank fusion ("rrf") vs. the
 weighted blend (default).
 
 Env-agnostic by construction — every HRR-dependent case pins hrr_weight=0.0 or

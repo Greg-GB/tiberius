@@ -861,7 +861,7 @@ class MemoryStore:
             # Board-harvest population (docs/distill.md): rows written by the
             # capture pipeline carry a board: origin prefix. Harvested facts land
             # AT the 0.3 recall floor (recallable + rateable from day one — the
-            # LIA-945 lesson); promoted = feedback pushed them above the floor,
+            # broad-extract lesson); promoted = feedback pushed them above the floor,
             # sub_floor = unhelpful feedback pushed them below. Always present
             # (zero-shaped when the store has no board rows) so the key is stable.
             board_total = self._one("SELECT COUNT(*) AS n FROM facts WHERE origin LIKE 'board:%'")["n"]

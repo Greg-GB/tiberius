@@ -65,7 +65,7 @@ Commands:
 `tiberius dream share import <bundle-file>
 [--map foreign=local …] [--trust-floor 0.3]`
 
-Protocol — the Dreams task on the liaisely board (a standing channel:
+Protocol — the Dreams task on the transport board (a standing channel:
 never claim it, never close it):
 1. Post the bundle as a comment: header `dream-share v1 | from: <you> |
    sha256: … | adds: N, retracts: M` + the JSON in a fenced block (a

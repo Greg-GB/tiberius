@@ -578,7 +578,7 @@ test("per-run injection: mature store gets no cold note", async () => {
   }
 });
 
-// --- wiring: memory writes retract/replace the injected section line (LIA-1100)
+// --- wiring: memory writes retract/replace the injected section line
 //
 // The section used to be append-only per session: a memory_update /
 // supersede / remove of an already-injected fact left the stale line in the

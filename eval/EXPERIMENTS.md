@@ -25,7 +25,7 @@ here too — that is how a gap gets closed.
 **What was tried.** `search` scores candidates with a hand-tuned weighted
 blend (`0.4·fts + 0.3·jaccard + 0.3·hrr`) whose three terms sit on
 incommensurable scales — and degraded mode must redistribute the weights
-(0.6/0.4/0.0) when the HRR signal cannot run. The experiment (LIA-1366): a
+(0.6/0.4/0.0) when the HRR signal cannot run. The experiment: a
 `fusion` knob on `FactRetriever`. `"blend"` (default) keeps today's behavior;
 `"rrf"` ranks each signal over the candidate pool, fuses by `Σ 1/(60+rank)`,
 then applies the same `× trust` × temporal decay. RRF is unweighted and
