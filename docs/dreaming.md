@@ -104,7 +104,10 @@ per-turn plugin handler records them (spec below).
 **Sweep (fallback).** Nightly cron job `tiberius-dream-sweep` (03:00,
 continuity on): drain the queue (verify each pending mark, `dream done`
 per processed one), then the targeting pass (`dream target --project
-<profile>` → work the bundle), then `dream prune`. Morning report to
+<profile>` → work the bundle), then `dream prune`, then fact retirement
+(checkpoint/handoff facts with retrieval_count 0 and created over 14 days
+ago — owner-approved 2026-12-29; checkpoints with retrieval history stay).
+Morning report to
 chat, never into the store (no self-logging).
 
 **Phase 2 — targeting (no new primitives).** The focus set is composed
