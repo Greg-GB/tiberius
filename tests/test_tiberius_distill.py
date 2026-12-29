@@ -23,7 +23,7 @@ from hermes_plugin_tiberius import distill
 from hermes_plugin_tiberius.store import MemoryStore
 
 _NOTE_CLEAN = {
-    "key": "N1", "board": "test", "task_key": "LIA-101", "title": "Schedule the backup",
+    "key": "N1", "board": "test", "task_key": "TST-101", "title": "Schedule the backup",
     "body": (
         "We decided to keep the compose as a single xenithium service.\n"
         "The backup regime is live now.\n"
@@ -31,14 +31,14 @@ _NOTE_CLEAN = {
     "created_at": "2026-12-26T20:00:00Z", "created_by": "pi", "sha": "abc123",
 }
 _NOTE_DIRTY = {
-    "key": "N2", "board": "test", "task_key": "LIA-102", "title": "Rotate the deploy key",
+    "key": "N2", "board": "test", "task_key": "TST-102", "title": "Rotate the deploy key",
     "body": (
         "We decided to rotate the deploy key.\n"
         "The old key is Bearer REDACTION-FIXTURE-not-a-real-secret at /root/secrets/key.pem.\n"
     ),
     "created_at": "2026-12-26T20:05:00Z", "created_by": "pi", "sha": "def456",
 }
-_NOTE_OLD = dict(_NOTE_CLEAN, key="N0", task_key="LIA-99", created_at="2026-01-01T00:00:00Z")
+_NOTE_OLD = dict(_NOTE_CLEAN, key="N0", task_key="TST-99", created_at="2026-01-01T00:00:00Z")
 
 _DECISION = "We decided to keep the compose as a single xenithium service."
 _DECLARATIVE = "The backup regime is live now."
@@ -47,9 +47,9 @@ _DECLARATIVE = "The backup regime is live now."
 # and the 2026-12-29 dry-run (5/5 kept samples were ephemeral). Generic names,
 # no redaction shapes (fixture law above).
 _NOTE_EPHEMERAL = {
-    "key": "N4", "board": "test", "task_key": "LIA-104", "title": "Cross-board handoff",
+    "key": "N4", "board": "test", "task_key": "TST-104", "title": "Cross-board handoff",
     "body": (
-        "The real task is on the staging board: LIA-100.\n"
+        "The real task is on the staging board: TST-100.\n"
         "Your action is unchanged and fully unblocked: re-refresh your surface from the stamp.\n"
         "Length is deliberate: this is the row the owner asked for, and every claim below is anchored to board work.\n"
         "If the row is already done by the time your cron picks this up, post your read there anyway; it stays as history and I will decide.\n"
@@ -58,7 +58,7 @@ _NOTE_EPHEMERAL = {
     "created_at": "2026-12-26T21:00:00Z", "created_by": "pi", "sha": "ghi789",
 }
 _NOTE_BOILERPLATE = {
-    "key": "N5", "board": "test", "task_key": "LIA-105", "title": "Close notes",
+    "key": "N5", "board": "test", "task_key": "TST-105", "title": "Close notes",
     "body": (
         "The row is a record, not a gate — the merged PR is the verdict on record.\n"
         "The standing bar is green at the merge commit: gofmt clean, build and vet OK.\n"
@@ -69,7 +69,7 @@ _NOTE_BOILERPLATE = {
 # A durable statement: matches the broad pattern, fires no ephemeral class.
 _DURABLE = "The gateway is serving the Qwen4 model on the local render card"
 _NOTE_DURABLE = {
-    "key": "N6", "board": "test", "task_key": "LIA-106", "title": "A durable fact",
+    "key": "N6", "board": "test", "task_key": "TST-106", "title": "A durable fact",
     "body": _DURABLE + ".\n",
     "created_at": "2026-12-26T21:10:00Z", "created_by": "pi", "sha": "mno345",
 }
@@ -85,7 +85,7 @@ def test_distill_note_extracts_decisions_and_declaratives():
     assert _DECISION in kept, "the narrow decision pattern fires"
     assert _DECLARATIVE in kept, "the broad sentence-anchored pattern fires"
     assert out["dropped"] == []
-    assert out["task_key"] == "LIA-101"
+    assert out["task_key"] == "TST-101"
 
 
 def test_distill_note_drops_redaction_shapes_never_scrubs():
@@ -106,7 +106,7 @@ def test_harvest_writes_floor_trust_with_provenance(tmp_path):
         assert len(rows) == 2
         for r in rows:
             assert r["trust_score"] == pytest.approx(distill.BOARD_TRUST)
-            assert r["origin"] == "board:test:LIA-101"
+            assert r["origin"] == "board:test:TST-101"
     finally:
         store.close()
 
@@ -153,7 +153,7 @@ def test_harvest_counts_within_run_duplicates_once(tmp_path):
     would_add and the real run's added tell the same story (measurement law)."""
     store = _store(tmp_path)
     try:
-        twin = dict(_NOTE_CLEAN, key="N3", task_key="LIA-103")  # same body, different note
+        twin = dict(_NOTE_CLEAN, key="N3", task_key="TST-103")  # same body, different note
         rep = distill.harvest([_NOTE_CLEAN, twin], store, "test")
         assert rep["kept"] == 4 and rep["added"] == 2 and rep["dupes"] == 2
         rep2 = distill.harvest([_NOTE_CLEAN, twin], store, "test")
@@ -284,11 +284,11 @@ def test_distill_note_drops_truncated_statements():
     both are fragments, never facts. The cut lands at 399-400 chars (rstrip
     can shave the slice's trailing space) — the check covers the band."""
     long_body = "We decided " + ("x" * 500)  # deterministic: the cut ends mid-word
-    out = distill.distill_note(dict(_NOTE_CLEAN, key="N10", task_key="LIA-110", body=long_body))
+    out = distill.distill_note(dict(_NOTE_CLEAN, key="N10", task_key="TST-110", body=long_body))
     truncated = [s for s, r in out["dropped"] if r == "ephemeral:truncated"]
     assert truncated, "the 400-char cap cut is dropped as truncated"
     assert 399 <= len(truncated[0]) <= 400
-    ell = distill.distill_note(dict(_NOTE_CLEAN, key="N11", task_key="LIA-111",
+    ell = distill.distill_note(dict(_NOTE_CLEAN, key="N11", task_key="TST-111",
                                     body="The gateway is serving the new build,…\n"))
     assert any(r == "ephemeral:truncated" for _, r in ell["dropped"])
 
@@ -300,7 +300,7 @@ def test_harvest_near_dupes_both_directions(tmp_path):
     try:
         store.add_fact(_DURABLE)  # existing fact, >= NEAR_DUP_MIN_CHARS
         # direction 1: harvested statement CONTAINS the existing fact (+ tail)
-        note = dict(_NOTE_CLEAN, key="N7", task_key="LIA-107",
+        note = dict(_NOTE_CLEAN, key="N7", task_key="TST-107",
                     body=_DURABLE + ", verified against the live endpoint.\n")
         rep = distill.harvest([note], store, "test", dry_run=True)
         assert rep["near_dupes"] == 1 and rep["would_add"] == 0 and rep["added"] == 0
@@ -309,7 +309,7 @@ def test_harvest_near_dupes_both_directions(tmp_path):
         store2 = _store(tmp_path / "b")
         try:
             store2.add_fact(_DURABLE + ", verified against the live endpoint.")
-            note2 = dict(_NOTE_CLEAN, key="N8", task_key="LIA-108", body=_DURABLE + "\n")
+            note2 = dict(_NOTE_CLEAN, key="N8", task_key="TST-108", body=_DURABLE + "\n")
             rep2 = distill.harvest([note2], store2, "test", dry_run=True)
             assert rep2["near_dupes"] == 1 and rep2["would_add"] == 0
         finally:
@@ -324,7 +324,7 @@ def test_near_dup_exempt_for_short_statements(tmp_path):
     store = _store(tmp_path)
     try:
         store.add_fact("The build is green now. The deploy succeeded and the journal stayed clean.")
-        note = dict(_NOTE_CLEAN, key="N9", task_key="LIA-109", body="The build is green now.\n")
+        note = dict(_NOTE_CLEAN, key="N9", task_key="TST-109", body="The build is green now.\n")
         rep = distill.harvest([note], store, "test", dry_run=True)
         assert rep["would_add"] == 1 and rep["near_dupes"] == 0
     finally:
@@ -337,7 +337,7 @@ def test_dry_run_samples_show_the_write_set(tmp_path):
     store = _store(tmp_path)
     try:
         store.add_fact(_DURABLE + ", verified against the live endpoint.")
-        note = dict(_NOTE_CLEAN, key="N12", task_key="LIA-112", body=_DURABLE + "\n")
+        note = dict(_NOTE_CLEAN, key="N12", task_key="TST-112", body=_DURABLE + "\n")
         rep = distill.harvest([note], store, "test", dry_run=True)
         assert rep["kept"] == 1 and rep["near_dupes"] == 1
         assert rep["samples_kept"] == [], "a near-dupe never reaches the write-set samples"

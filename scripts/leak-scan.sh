@@ -13,9 +13,10 @@
 # scanned and never trips the gate, even though it legitimately carries
 # internal infra details. The scanner excludes itself + scripts/leak-patterns.local.
 #
-# Two pattern sets:
-#   GENERIC  hardcoded below - private IP ranges, secret shapes, transcript
-#            markers. Safe to commit/publish: contains no personal values.
+# Pattern sets:
+#   GENERIC, INTERNAL_REFS, BOARD_NAMES  hardcoded below - private IP ranges,
+#            secret shapes, transcript markers; board ticket keys + fact ids;
+#            board names. Safe to commit/publish: contains no personal values.
 #   PERSONAL scripts/leak-patterns.local (gitignored) - names, emails,
 #            locations, host paths. One extended-regex per line, matched
 #            case-insensitively. Personal values live ONLY in that local file,
@@ -37,16 +38,29 @@ cd "$(dirname "$0")/.." || exit 2
 # Private IP ranges (RFC1918), secret shapes, transcript markers. No personal values.
 GENERIC='10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN[^-]*PRIVATE KEY-----|KEYWORD_REDACTED'
 
+# Internal-reference classes (this is a PUBLIC repo): board ticket keys and
+# memory-store fact ids must never ship in code, docs, or tests - board linkage
+# lives board-side. Fact ids are matched only in QUALIFIED form ("tiberius fact
+# 2190", "memory fact ...", "store fact ..."): a bare "fact 1001" in a test
+# fixture or "in fact 123" in prose must not trip the gate.
+INTERNAL_REFS='LIA-[0-9]+|(tiberius|memory|store) fact [0-9]+'
+# Board names: internal board/project references. README.md is the sanctioned
+# integration doc (it documents the available board integration), so the
+# board-name scan excludes it - ticket keys and fact ids are still caught there.
+BOARD_NAMES='liaisely|portcullis'
+
 # The scan surface: tracked files (default) or the staged snapshot
 # (--staged) — what would ship — minus the scanner itself + its local
 # patterns file. git ls-files honors .gitignore, so host-local material never
 # enters the surface.
 EXCLUDED='^scripts/leak-scan\.sh$|^scripts/leak-patterns\.local$'
-list_files() { # $1 = repo root
+list_files() { # $1 = repo root, $2 = extra exclusion regex (optional, | -joined)
+  local excl="$EXCLUDED"
+  [ -n "${2:-}" ] && excl="$EXCLUDED|$2"
   if [ "$STAGED" = "1" ]; then
-    git diff --cached --name-only --diff-filter=ACMRT | grep -v -E "$EXCLUDED" || true
+    git diff --cached --name-only --diff-filter=ACMRT | grep -v -E "$excl" || true
   else
-    git -C "$1" ls-files | grep -v -E "$EXCLUDED" || true
+    git -C "$1" ls-files | grep -v -E "$excl" || true
   fi
 }
 
@@ -54,9 +68,9 @@ list_files() { # $1 = repo root
 # $3 pattern. Prints matches; returns grep's status: 0 = matches, 1 = clean,
 # >=2 = the scan itself broke (caller must fail closed).
 run_scan() {
-  local root="$1" flags="$2" pattern="$3"
+  local root="$1" flags="$2" pattern="$3" extra_exclude="${4:-}"
   local files=() f
-  while IFS= read -r f; do files+=("$root/$f"); done < <(list_files "$root")
+  while IFS= read -r f; do files+=("$root/$f"); done < <(list_files "$root" "$extra_exclude")
   if [ "${#files[@]}" -eq 0 ]; then
     echo "(no files to scan — discovery returned nothing)" >&2
     return 2
@@ -75,10 +89,10 @@ classify_scan() { # $1 = grep exit status -> echoes clean|leak|error
   esac
 }
 
-scan_and_report() { # $1 root, $2 flags, $3 pattern, $4 label
+scan_and_report() { # $1 root, $2 flags, $3 pattern, $4 label, $5 extra file exclusion (optional)
   local root="$1" flags="$2" pattern="$3" label="$4"
   local out rc verdict
-  out="$(run_scan "$root" "$flags" "$pattern")"
+  out="$(run_scan "$root" "$flags" "$pattern" "${5:-}")"
   rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
   verdict="$(classify_scan "$rc")"
@@ -128,6 +142,9 @@ self_test() {
   # Gitignored local-only probe: same shapes, must stay invisible.
   printf 'local/\n' > "$d/dirty/.gitignore"
   printf 'addr 10.4.5.6\n' > "$d/dirty/local/hidden.txt"
+  echo 'ticket LIA-0000 and memory fact 0000' > "$d/dirty/internal-ref.txt"
+  echo 'the liaisely board carries the row' > "$d/dirty/board-ref.txt"
+  echo 'a board integration is available with Liaisely' > "$d/dirty/README.md"
   git -C "$d/dirty" init -q
   git -C "$d/dirty" add -A
 
@@ -159,6 +176,18 @@ self_test() {
   # 5. The status mapping is right: matches=leak, no-match=clean, else=error.
   { [ "$(classify_scan 2)" = error ] && [ "$(classify_scan 0)" = leak ] && [ "$(classify_scan 1)" = clean ]; } \
     || { echo "self-test FAIL: classify_scan mapping wrong" >&2; status=1; }
+
+  # 6. Internal-reference scan: catches the ticket-key + fact-id fixture; the clean tree passes.
+  out="$(run_scan "$d/dirty" -n "$INTERNAL_REFS")"; rc=$?
+  { [ "$(classify_scan "$rc")" = leak ] && printf '%s' "$out" | grep -q internal-ref.txt; } || { echo "self-test FAIL: internal-reference scan missed its fixture" >&2; status=1; }
+  out="$(run_scan "$d/clean" -n "$INTERNAL_REFS")"; rc=$?
+  [ "$(classify_scan "$rc")" = clean ] || { echo "self-test FAIL: clean tree internal-reference scan rc=$rc" >&2; status=1; }
+  # 7. Board-name scan: catches the fixture outside README and honors the README exclusion.
+  out="$(run_scan "$d/dirty" -ni "$BOARD_NAMES" '^README[.]md$')"; rc=$?
+  { [ "$(classify_scan "$rc")" = leak ] && printf '%s' "$out" | grep -q board-ref.txt; } || { echo "self-test FAIL: board-name scan missed its fixture" >&2; status=1; }
+  case "$out" in
+    *README.md*) echo "self-test FAIL: board-name scan saw excluded README.md" >&2; status=1 ;;
+  esac
 
   if [ "$status" -eq 0 ]; then
     echo ">> leak-scan self-test: ok"
@@ -197,6 +226,12 @@ status=0
 echo "== generic scan (private IPs, secret shapes, markers) =="
 # leak (rc 1) and scan-error (rc >=2) both fail closed; clean (rc 0) does not.
 scan_and_report "." -n "$GENERIC" "generic" || status=1
+
+echo "== internal-reference scan (ticket keys, fact ids - never ship) =="
+scan_and_report "." -n "$INTERNAL_REFS" "internal-reference" || status=1
+
+echo "== board-name scan (liaisely/portcullis; README.md is the sanctioned integration doc) =="
+scan_and_report "." -ni "$BOARD_NAMES" "board-name" '^README[.]md$' || status=1
 
 LOCAL="scripts/leak-patterns.local"
 echo "== personal scan ($LOCAL) =="

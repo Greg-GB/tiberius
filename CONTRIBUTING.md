@@ -28,8 +28,10 @@ suite on 3.12–3.14; Ubuntu 24.04 only (Windows is not exercised in CI).
 - **Doc links**: `python3 scripts/check_docs.py` — every relative link and
   anchor in the markdown tree must resolve (CI runs it on every push).
 - **Leak scan**: `bash scripts/leak-scan.sh` (CI runs it on every push).
-  Optional: `pip install pre-commit && pre-commit install` wires the
-  staged-files variant (`scripts/leak-scan.sh --staged`) into your commits.
+  Beyond private IPs and secret shapes it flags internal references (board
+  ticket keys, store fact ids, board names), so keep those out of code, docs,
+  and tests. Optional: `pip install pre-commit && pre-commit install` wires
+  the staged-files variant (`scripts/leak-scan.sh --staged`) into your commits.
 - **Provider** tests import Hermes core (`agent`, `hermes_cli`, ...) and only
   run in an environment where Hermes is installed; `tests/conftest.py` skips
   their collection outside one, so the plain command above stays green.

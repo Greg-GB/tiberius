@@ -126,5 +126,6 @@ the hygiene backstop, floor trust + provenance, idempotent re-runs, the window
 filter, the report surface (samples = write set), the fetcher's wire shape
 (stubbed opener — no network calls in tests), and CLI dispatch. Fixture law:
 the hygiene fixture carries redaction shapes the GENERIC leak set does not
-match (the dream-share `REDACTION-FIXTURE` token shape), so the test file
-never trips leak-scan.
+match (the dream-share `REDACTION-FIXTURE` token shape), and the synthetic
+board keys use the `TST-` prefix, which the internal-reference scan's
+ticket-key pattern does not match, so the test file never trips leak-scan.
