@@ -26,6 +26,9 @@
 # runs it, so a broken scanner can never pass silently. `--staged` narrows
 # discovery to the staged snapshot for the optional pre-commit hook (empty
 # staging area = clean, not an error); CI keeps running the full-tree scan.
+# `--commit-msg FILE` scans a commit-message file (commit-msg hook mode): a
+# message is not a tracked file, so the metadata vector (ticket keys, board
+# names, fact ids) is invisible to git ls-files and needs this separate pass.
 #
 # Fixture law: tests/eval fixtures that intentionally carry token/IP-shaped
 # content use RFC 5737 documentation addresses (192.0.2.0/24 etc.) and
@@ -99,6 +102,39 @@ scan_and_report() { # $1 root, $2 flags, $3 pattern, $4 label, $5 extra file exc
   case "$verdict" in
     leak)
       echo ">> LEAK: $label pattern(s) found above" >&2
+      return 1
+      ;;
+    error)
+      echo ">> SCAN ERROR: $label scan broke (grep status $rc) - failing closed" >&2
+      return 2
+      ;;
+    *)
+      echo clean
+      ;;
+  esac
+  return 0
+}
+
+# Scan a single file (bypassing git discovery) against a pattern. Backs
+# --commit-msg: a commit message is not a tracked file, so git ls-files can
+# never surface it. Same grep-status contract as run_scan: 0 = matches,
+# 1 = clean, >=2 = broken scan (caller fails closed).
+scan_file() { # $1 file, $2 flags, $3 pattern
+  local file="$1" flags="$2" pattern="$3"
+  # shellcheck disable=SC2086  # flags word-splits on purpose: -n / -ni
+  grep $flags -E "$pattern" -- "$file"
+}
+
+scan_file_and_report() { # $1 file, $2 flags, $3 pattern, $4 label
+  local file="$1" flags="$2" pattern="$3" label="$4"
+  local out rc verdict
+  out="$(scan_file "$file" "$flags" "$pattern")"
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  verdict="$(classify_scan "$rc")"
+  case "$verdict" in
+    leak)
+      echo ">> LEAK: $label pattern(s) found in the commit message" >&2
       return 1
       ;;
     error)
@@ -189,6 +225,17 @@ self_test() {
     *README.md*) echo "self-test FAIL: board-name scan saw excluded README.md" >&2; status=1 ;;
   esac
 
+  # 8. Commit-message mode (the metadata vector git ls-files cannot see):
+  #    scan_file_and_report catches a ticket-key leak in a message file and
+  #    passes an ordinary one.
+  printf 'close LIA-0000 today\n' > "$d/msg-leak.txt"
+  printf 'an ordinary commit message\n' > "$d/msg-clean.txt"
+  out="$(scan_file_and_report "$d/msg-leak.txt" -n "$INTERNAL_REFS" "internal-reference" 2>/dev/null)"; rc=$?
+  { [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "LIA-0000"; } \
+    || { echo "self-test FAIL: commit-msg internal-reference scan missed its fixture" >&2; status=1; }
+  out="$(scan_file_and_report "$d/msg-clean.txt" -ni "$BOARD_NAMES" "board-name" 2>/dev/null)"; rc=$?
+  [ "$rc" -eq 0 ] || { echo "self-test FAIL: commit-msg board-name scan flagged a clean message (rc=$rc)" >&2; status=1; }
+
   if [ "$status" -eq 0 ]; then
     echo ">> leak-scan self-test: ok"
   else
@@ -213,10 +260,41 @@ case "${1:-}" in
       exit 0
     fi
     ;;
+  --commit-msg)
+    # Commit-message mode (commit-msg hook): scan the message file against
+    # every pattern set and fail closed on a hit. This closes the metadata
+    # vector locally - ticket keys, board names, and fact ids in a commit
+    # message are invisible to the tracked-file scan (git ls-files).
+    MSG_FILE="${2:-}"
+    if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+      echo "usage: leak-scan.sh --commit-msg FILE  (commit-msg hook mode)" >&2
+      exit 2
+    fi
+    status=0
+    echo "== commit-message scan (generic) =="
+    scan_file_and_report "$MSG_FILE" -n "$GENERIC" "generic" || status=1
+    echo "== commit-message scan (internal-reference) =="
+    scan_file_and_report "$MSG_FILE" -n "$INTERNAL_REFS" "internal-reference" || status=1
+    echo "== commit-message scan (board-name) =="
+    scan_file_and_report "$MSG_FILE" -ni "$BOARD_NAMES" "board-name" || status=1
+    LOCAL="scripts/leak-patterns.local"
+    echo "== commit-message scan (personal) =="
+    if [ -f "$LOCAL" ]; then
+      PATS="$(grep -vE '^[[:space:]]*(#|$)' "$LOCAL" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd'|' -)"
+      if [ -n "$PATS" ]; then
+        scan_file_and_report "$MSG_FILE" -ni "$PATS" "personal" || status=1
+      else
+        echo "(no patterns defined)"
+      fi
+    else
+      echo "SKIP: $LOCAL not found - personal-data checks disabled."
+    fi
+    exit "$status"
+    ;;
   "")
     ;;
   *)
-    echo "usage: leak-scan.sh [--self-test | --staged]" >&2
+    echo "usage: leak-scan.sh [--self-test | --staged | --commit-msg FILE]" >&2
     exit 2
     ;;
 esac
