@@ -40,7 +40,10 @@ reached only through the `tiberius dream …` verbs):
    when unsure, report-only. Keep writes minimal — the spike of record
    (doc, "Spike" section) is the size template: 3 small
    evidence-backed writes.
-5. Retention: `tiberius dream prune --days 14`.
+5. Retention: `tiberius dream prune --days 14`. Same pass, fact
+   retirement (owner-approved 2026-12-29): retire facts with category
+   checkpoint/handoff, retrieval_count 0, and created more than 14 days
+   ago; checkpoints with retrieval history stay. Report retire counts.
 6. Share reconciliation: any shared fact (origin `shared:*`) this pass
    superseded or removed becomes a `retract` in the next share bundle
    (docs/dream-share.md).

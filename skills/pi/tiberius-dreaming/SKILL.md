@@ -40,7 +40,11 @@ predictions; the recorded evidence is the ground truth that verifies them.
    unbacked claims, `hygiene` low-trust/near-dupes, `contradict` pairs,
    `stats`). Fix only what has hard evidence; the rest is report-only.
    "No plan facts" for a project is a valid N/A.
-5. **Retention**: `tiberius dream prune --days 14`.
+5. **Retention**: `tiberius dream prune --days 14` (dream marks). Same
+   pass, fact retirement (owner-approved 2026-12-29): retire facts with
+   category checkpoint/handoff, retrieval_count 0, and created more than
+   14 days ago. Checkpoints with retrieval history stay — a stricter
+   rule needs owner approval. Report retire counts in the report.
 
 ## Policy (from the spike of record)
 
