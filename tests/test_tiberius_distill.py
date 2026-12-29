@@ -1,7 +1,8 @@
 """Board distiller (LIA-1343, docs/distill.md): extraction precision, the
-hygiene backstop, import discipline (floor trust + provenance origin),
-idempotent re-runs, the --since window, the report surface, the fetcher's
-wire shape, and CLI dispatch.
+ephemeral corpus filter, the near-dup check, the hygiene backstop,
+import discipline (floor trust + provenance origin), idempotent re-runs,
+the --since window, the report surface, the fetcher's wire shape, and CLI
+dispatch.
 
 No network: fetch_board_notes is never called with a live socket — the
 pipeline runs over fixture note dicts and the fetcher is proven with a
@@ -41,6 +42,37 @@ _NOTE_OLD = dict(_NOTE_CLEAN, key="N0", task_key="LIA-99", created_at="2026-01-0
 
 _DECISION = "We decided to keep the compose as a single xenithium service."
 _DECLARATIVE = "The backup regime is live now."
+
+# Ephemeral-corpus fixtures — the evidence classes from the 2026-12-26 harvest
+# and the 2026-12-29 dry-run (5/5 kept samples were ephemeral). Generic names,
+# no redaction shapes (fixture law above).
+_NOTE_EPHEMERAL = {
+    "key": "N4", "board": "test", "task_key": "LIA-104", "title": "Cross-board handoff",
+    "body": (
+        "The real task is on the staging board: LIA-1281.\n"
+        "Your action is unchanged and fully unblocked: re-refresh your surface from the stamp.\n"
+        "Length is deliberate: this is the row the owner asked for, and every claim below is anchored to board work.\n"
+        "If the row is already done by the time your cron picks this up, post your read there anyway; it stays as history and I will decide.\n"
+        "The gateway is serving the new build,…\n"
+    ),
+    "created_at": "2026-12-26T21:00:00Z", "created_by": "pi", "sha": "ghi789",
+}
+_NOTE_BOILERPLATE = {
+    "key": "N5", "board": "test", "task_key": "LIA-105", "title": "Close notes",
+    "body": (
+        "The row is a record, not a gate — the merged PR is the verdict on record.\n"
+        "The standing bar is green at the merge commit: gofmt clean, build and vet OK.\n"
+        "My PASS verdict is on record (comment 1223; PR fact).\n"
+    ),
+    "created_at": "2026-12-26T21:05:00Z", "created_by": "pi", "sha": "jkl012",
+}
+# A durable statement: matches the broad pattern, fires no ephemeral class.
+_DURABLE = "The gateway is serving the Qwen4 model on the local render card"
+_NOTE_DURABLE = {
+    "key": "N6", "board": "test", "task_key": "LIA-106", "title": "A durable fact",
+    "body": _DURABLE + ".\n",
+    "created_at": "2026-12-26T21:10:00Z", "created_by": "pi", "sha": "mno345",
+}
 
 
 def _store(tmp_path):
@@ -219,3 +251,95 @@ def test_cli_distill_fetch_needs_credentials(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("TIBERIUS_BOARD_TOKEN_FILE", raising=False)
     rc, out = _run(capsys, "--db", str(tmp_path / "m.db"), "distill", "--board", "test")
     assert rc == 1 and "error" in out and "--board-url" in out["error"]
+
+
+# --- ephemeral corpus + near-dup (LIA-1384, precision-first) ---
+
+
+def test_distill_note_drops_the_ephemeral_corpus():
+    """The 2026-12-29 dry-run's ephemeral kept samples + the 2026-12-26
+    boilerplate corpus: every one drops with an ephemeral:<name> reason."""
+    out = distill.distill_note(_NOTE_EPHEMERAL)
+    assert out["kept"] == [], "not one ephemeral sample survives"
+    reasons = [r for _, r in out["dropped"]]
+    assert len(reasons) == 5
+    assert all(r.startswith("ephemeral:") for r in reasons)
+    names = {r.split(":", 1)[1] for r in reasons}
+    assert names == {"routing", "address", "meta", "truncated"}, "every evidence class fires"
+    out2 = distill.distill_note(_NOTE_BOILERPLATE)
+    assert out2["kept"] == []
+    assert all(r == "ephemeral:boilerplate" for _, r in out2["dropped"])
+
+
+def test_distill_note_keeps_durable_statements():
+    """The filter's false-negative check: a durable statement matching the
+    broad pattern survives — no ephemeral class fires on it."""
+    out = distill.distill_note(_NOTE_DURABLE)
+    assert [s for s, _ in out["kept"]] == [_DURABLE + "."]
+    assert out["dropped"] == []
+
+
+def test_distill_note_drops_truncated_statements():
+    """The [:400] extraction cap cut mid-word, and the note's own ellipsis:
+    both are fragments, never facts. The cut lands at 399-400 chars (rstrip
+    can shave the slice's trailing space) — the check covers the band."""
+    long_body = "We decided " + ("x" * 500)  # deterministic: the cut ends mid-word
+    out = distill.distill_note(dict(_NOTE_CLEAN, key="N10", task_key="LIA-110", body=long_body))
+    truncated = [s for s, r in out["dropped"] if r == "ephemeral:truncated"]
+    assert truncated, "the 400-char cap cut is dropped as truncated"
+    assert 399 <= len(truncated[0]) <= 400
+    ell = distill.distill_note(dict(_NOTE_CLEAN, key="N11", task_key="LIA-111",
+                                    body="The gateway is serving the new build,…\n"))
+    assert any(r == "ephemeral:truncated" for _, r in ell["dropped"])
+
+
+def test_harvest_near_dupes_both_directions(tmp_path):
+    """UNIQUE(content) is exact-only; the evidence pairs (strict-prefix twins,
+    re-harvest with tail) slip past it — the substring check catches them."""
+    store = _store(tmp_path)
+    try:
+        store.add_fact(_DURABLE)  # existing fact, >= NEAR_DUP_MIN_CHARS
+        # direction 1: harvested statement CONTAINS the existing fact (+ tail)
+        note = dict(_NOTE_CLEAN, key="N7", task_key="LIA-107",
+                    body=_DURABLE + ", verified against the live endpoint.\n")
+        rep = distill.harvest([note], store, "test", dry_run=True)
+        assert rep["near_dupes"] == 1 and rep["would_add"] == 0 and rep["added"] == 0
+        # direction 2: harvested statement IS a substring of the existing fact
+        (tmp_path / "b").mkdir()
+        store2 = _store(tmp_path / "b")
+        try:
+            store2.add_fact(_DURABLE + ", verified against the live endpoint.")
+            note2 = dict(_NOTE_CLEAN, key="N8", task_key="LIA-108", body=_DURABLE + "\n")
+            rep2 = distill.harvest([note2], store2, "test", dry_run=True)
+            assert rep2["near_dupes"] == 1 and rep2["would_add"] == 0
+        finally:
+            store2.close()
+    finally:
+        store.close()
+
+
+def test_near_dup_exempt_for_short_statements(tmp_path):
+    """Substring matching below NEAR_DUP_MIN_CHARS is all false positives —
+    short statements skip the check and would be added."""
+    store = _store(tmp_path)
+    try:
+        store.add_fact("The build is green now. The deploy succeeded and the journal stayed clean.")
+        note = dict(_NOTE_CLEAN, key="N9", task_key="LIA-109", body="The build is green now.\n")
+        rep = distill.harvest([note], store, "test", dry_run=True)
+        assert rep["would_add"] == 1 and rep["near_dupes"] == 0
+    finally:
+        store.close()
+
+
+def test_dry_run_samples_show_the_write_set(tmp_path):
+    """samples_kept carries the write set (post-dedup) — what the run would
+    store — not every kept statement (the --dry-run contract)."""
+    store = _store(tmp_path)
+    try:
+        store.add_fact(_DURABLE + ", verified against the live endpoint.")
+        note = dict(_NOTE_CLEAN, key="N12", task_key="LIA-112", body=_DURABLE + "\n")
+        rep = distill.harvest([note], store, "test", dry_run=True)
+        assert rep["kept"] == 1 and rep["near_dupes"] == 1
+        assert rep["samples_kept"] == [], "a near-dupe never reaches the write-set samples"
+    finally:
+        store.close()

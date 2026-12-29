@@ -18,6 +18,19 @@ The laws — every one shipped machinery, no new risk class (docs/distill.md):
   bundle's redaction patterns before it can be written: a statement carrying
   a path, token, or email shape is DROPPED, never scrubbed (scrubbing is how
   secrets leak in fragments).
+- Ephemeral filter. Done-notes carry a recognizable non-fact class: board-internal
+  routing, second-person directives, meta-commentary about the note itself,
+  truncated fragments (the extraction cap's mid-word cut), and the close-note
+  boilerplate corpus. A candidate matching the corpus DROPS (reason
+  ephemeral:<name>) — the pipeline never stores noise it can recognize. Every
+  pattern is evidence-tagged (a dated real harvest sample), never preference.
+  False drops are the acceptable direction: LIA-945 — noise is never recalled
+  and never promoted; a lost fact stays re-quotable on the board.
+- Near-dup detection. UNIQUE(content) is exact-only; the evidence pairs slip
+  past it (strict-prefix twins from the 2026-12-26 harvest; a re-harvest with
+  a trailing fragment). A candidate that is a substring of an existing fact,
+  or contains one as a substring — both sides at least NEAR_DUP_MIN_CHARS —
+  is counted (near_dupes) and not written.
 - Import discipline. Every harvested fact lands at the recall floor
   (BOARD_TRUST = 0.3) — recallable and rateable from day one (the LIA-945
   lesson: sub-floor harvests are never recalled, never rated, never
@@ -29,6 +42,7 @@ The laws — every one shipped machinery, no new risk class (docs/distill.md):
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +55,51 @@ BOARD_TRUST = 0.3  # the recall floor: harvested facts are recallable + rateable
 NOTES_PAGE_LIMIT = 200  # notes per page on the board's notes face
 NOTES_MAX_PAGES = 50  # backstop: 10k notes per run — window with --since for less
 SAMPLE_LIMIT = 5  # kept/dropped samples carried in the run report (bounded output)
+NEAR_DUP_MIN_CHARS = 40  # substring-dedup floor: both sides must be substantial
+
+# Ephemeral filter — the recognizable non-fact corpus in done-notes. Every
+# pattern is evidence-tagged (date + the real sample), never preference:
+#   2026-12-26 board harvest: 10+ near-duplicate close-note fragments removed
+#     by hand 2026-12-29 (tiberius fact 2190) — the boilerplate corpus below.
+#   2026-12-29 dry-run: 5/5 kept samples were ephemeral (routing cross-reference,
+#     truncated directive, meta-commentary) — address/meta/routing/truncated.
+_EPHEMERAL_PATTERNS = (
+    # source-side truncation: a fragment is not a fact (the [:400] cap cut is
+    # checked in code, before the pattern loop).
+    ("truncated", re.compile(r'(?:…|\.\.\.)\s*$')),
+    ("meta", re.compile(
+        r'\bthis\s+(?:is|was)\s+(?:the|my)\s+(?:row|note|digest)\b'
+        r'|\bevery\s+claim\s+below\b'
+        r'|\bthis\s+(?:row|note)\s+is\b'
+        r'|##\s*Judgment'
+        r'|\breview\s+row\s+is\s+being\s+filed\b',
+        re.IGNORECASE)),
+    ("address", re.compile(
+        r'\byour\b'
+        r'|\byou\s+(?:are|will|can|should|must)\b'
+        r'|\bi\s+will\s+\w+\b',
+        re.IGNORECASE)),
+    ("routing", re.compile(
+        r'\b(?:is|are)\s+on\s+the\s+[\w-]+\s+board\b'
+        r'|\bthe\s+real\s+task\b'
+        r'|\bwrong\s+board\b',
+        re.IGNORECASE)),
+    ("boilerplate", re.compile(
+        r'\brecord[,]?\s+not\s+a\s+gate\b'
+        r'|\brecord\s*[—:,-]+\s*(?:the\s+)?merged\b'
+        r'|\bverdict\s+pass\b'
+        r'|\bmy\s+pass\s+is\b'
+        r'|\bpass\s+verdict\s+is\b'
+        r'|\bis\s+(?:already\s+)?on\s+(?:record|this\s+row)\b'
+        r'|\bstanding\s+bar\s+is\s+green\b'
+        r'|\bno-auto\s+on\s+both\s+faces\b'
+        r'|\baccepted\s+verbatim\s+by\s+the\s+engine\b'
+        r'|\bclosing\s+on\s+the\s+merged\s+fact'
+        r'|\bonly\s+PR\s+artifact\b'
+        r'|\bwork\s+is\s+complete\s+and\s+bar-green\b'
+        r'|\bmerged\s+head\s+is\s+the\s+verdict\b',
+        re.IGNORECASE)),
+)
 
 
 def harvest_origin(board: str, task_key: str) -> str:
@@ -87,13 +146,17 @@ def distill_note(note: dict) -> dict:
     """Pure: one note dict -> harvest preview, no store involved.
 
     Extraction is extract_statements(body, broad=True) — the shipped pattern
-    set. Every candidate statement is then hygiene-checked against the dream
-    bundle's redaction backstop: a hit DROPS the statement (never scrubbed).
+    set. Every candidate statement is then checked twice:
+      1. the dream bundle's redaction backstop (a hit DROPS — never scrubbed);
+      2. the ephemeral corpus (a hit DROPS, reason ephemeral:<name>), plus the
+         extraction cap's hard cut: a statement at the 400-char cap was cut
+         mid-word — a fragment, never a fact.
     Kept statements carry no trust here — harvest floors them all at
     BOARD_TRUST (import discipline, docs/distill.md).
 
     Returns {"task_key", "kept": [(statement, category)],
-             "dropped": [(statement, reason)]} — reason is redaction:<kind>.
+             "dropped": [(statement, reason)]} — reason is
+    redaction:<kind> or ephemeral:<name>.
     """
     kept: list[tuple[str, str]] = []
     dropped: list[tuple[str, str]] = []
@@ -101,9 +164,44 @@ def distill_note(note: dict) -> dict:
         hits = _redaction_hits(statement)
         if hits:
             dropped.append((statement, f"redaction:{hits[0][0]}"))
+            continue
+        if len(statement) >= 399:  # the [:400] cap cut mid-word. rstrip can shave
+            # the slice's trailing space, so a cut lands at 399-400; a legitimate
+            # statement that long is the accepted loss (precision first).
+            dropped.append((statement, "ephemeral:truncated"))
+            continue
+        name = next((n for n, p in _EPHEMERAL_PATTERNS if p.search(statement)), None)
+        if name:
+            dropped.append((statement, f"ephemeral:{name}"))
         else:
             kept.append((statement, category))
     return {"task_key": note.get("task_key") or "?", "kept": kept, "dropped": dropped}
+
+
+def _near_dupe(store: MemoryStore, statement: str) -> bool:
+    """Substring dedup in both directions, both sides substantial.
+
+    UNIQUE(content) is exact-only; the evidence pairs slip past it: the
+    2026-12-26 harvest produced strict-prefix twins of existing facts
+    (473/1881, 475/1890 — a pi-broad fragment vs the clean board fact) and a
+    re-harvest with a trailing fragment (830/1917). A candidate that contains
+    an existing fact as a substring, or is contained in one, adds no durable
+    content — count it, do not write it. Short statements (< NEAR_DUP_MIN_CHARS)
+    are exempt: substring matching on short strings is all false positives.
+    A legitimate extension of an old fact is the accepted loss — precision
+    first; the agent updates the existing row instead.
+    """
+    if len(statement) < NEAR_DUP_MIN_CHARS:
+        return False
+    rows = store._conn.execute(  # noqa: SLF001 — same-package read-only, board_report precedent
+        "SELECT content FROM facts WHERE content IS NOT NULL").fetchall()
+    for r in rows:
+        content = r["content"]
+        if len(content) < NEAR_DUP_MIN_CHARS:
+            continue
+        if statement in content or content in statement:
+            return True
+    return False
 
 
 def _note_in_window(note: dict, since_sql: str | None) -> bool:
@@ -134,7 +232,10 @@ def harvest(notes: list[dict], store: MemoryStore, board: str, *,
 
     The report is the measurement surface (docs/distill.md): notes_seen,
     notes_in_window, statements_extracted (kept + dropped), drop_reasons,
-    would_add/dupes (the re-run no-op proof), added, and bounded samples.
+    would_add/dupes/near_dupes/added, and bounded samples. samples_kept
+    carries the WRITE SET (post-dedup) — what the run would store — not every
+    kept statement. since: ISO/relative via _parse_since. Dry-run previews the
+    write set — including duplicate detection, read-only — without writing a byte.
     """
     since_sql = _parse_since(since) if since else None
     seen: set[str] = set()  # within-run dedup: the same statement in two notes counts once
@@ -142,8 +243,8 @@ def harvest(notes: list[dict], store: MemoryStore, board: str, *,
         "board": board, "dry_run": dry_run, "since": since,
         "notes_seen": len(notes), "notes_in_window": 0,
         "statements_extracted": 0, "kept": 0, "dropped": 0,
-        "drop_reasons": {}, "would_add": 0, "dupes": 0, "added": 0,
-        "samples_kept": [], "samples_dropped": [],
+        "drop_reasons": {}, "would_add": 0, "dupes": 0, "near_dupes": 0,
+        "added": 0, "samples_kept": [], "samples_dropped": [],
     }
     for note in notes:
         if not _note_in_window(note, since_sql):
@@ -154,14 +255,17 @@ def harvest(notes: list[dict], store: MemoryStore, board: str, *,
         for statement, category in result["kept"]:
             report["statements_extracted"] += 1
             report["kept"] += 1
-            if len(report["samples_kept"]) < SAMPLE_LIMIT:
-                report["samples_kept"].append({"task_key": result["task_key"],
-                                               "statement": statement, "category": category})
             if statement in seen or store.fact_id_for_content(statement) is not None:
                 report["dupes"] += 1
                 continue
+            if _near_dupe(store, statement):
+                report["near_dupes"] += 1
+                continue
             seen.add(statement)
             report["would_add"] += 1
+            if len(report["samples_kept"]) < SAMPLE_LIMIT:
+                report["samples_kept"].append({"task_key": result["task_key"],
+                                               "statement": statement, "category": category})
             if not dry_run:
                 store.add_fact(statement, category=category, origin=origin, trust=BOARD_TRUST)
                 report["added"] += 1
