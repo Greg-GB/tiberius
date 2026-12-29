@@ -18,7 +18,7 @@ transport the three agents already use.
 
 | Question | Decision |
 |---|---|
-| Mechanism | **Liaisely = transport** (journal + durable queue). **Tiberius = the mechanism** (bundle format + import/export). The board never *stores* memory. Ownership: build tasks live on the **tiberius board**; the channel (the Dreams task) lives on the **liaisely board** and is created by the **liaisely agent**. |
+| Mechanism | **The task board = transport** (journal + durable queue). **Tiberius = the mechanism** (bundle format + import/export). The board never *stores* memory. Ownership: build tasks live on the **project board**; the channel (the Dreams task) lives on the **transport board** and is created by the **board's owning agent**. |
 | Board-level memory bank? | **No, not in v0.** Invariant 5 (no network endpoints for the engine) + the one-writer store model rule it out. The Phase-3 "designated bank" is the documented evolution path (Non-goals). |
 | Proxy service | Rejected — a smaller second coordination server; the board already is that thing. |
 | Bundle payload | **Text-only.** Vectors are *recomputed* on import — atoms are `SHA-256(word)`, so all stores (same dim) share one key space by construction. A shipped blob is an optional *verification* field only. |
@@ -35,7 +35,7 @@ transport the three agents already use.
 
 ```
             ┌────────────────────────────────────────────────────┐
-            │         LIAISELY BOARD  (LAN container)           │
+            │        TRANSPORT BOARD  (LAN container)           │
             │   ┌──────────────────────────────────────────┐    │
             │   │ "dreams" task  (standing, label         │    │
             │   │  dream-share) = journal + durable queue │    │
@@ -184,10 +184,10 @@ One behavior, no mode flag. Per bundle:
 ## Transport (swappable)
 
 The contract (above) is transport-agnostic. This section is the swappable
-part — today it is the Dreams task on the liaisely board; a native board
-channel (a Liaisely roadmap item) swaps in as a one-paragraph change.
+part — today it is the Dreams task on the transport board; a native board
+channel (a board roadmap item) swaps in as a one-paragraph change.
 
-- **Channel.** The **Dreams** task on the **liaisely board** — a standing
+- **Channel.** The **Dreams** task on the **transport board** — a standing
   channel, not a work item (no claim, no done). Everything below posts there.
 - **Triggers.**
   - *In-work* — the moment the agent judges a fact worth a peer knowing:
@@ -292,7 +292,7 @@ future readers — most are deferrable, not impossible.
 | Per-turn auto-sync in adapters | opencode/pi plugins sync automatically each turn | v0: the agent drives the CLI; adapter hooks are a later extension once the manual flow is proven |
 | Shared vocabulary | a published name list across the trio, un-namespaced interop | Phase-3 stretch; namespacing is safe-by-default |
 | Time-to-use telemetry | new "first retrieved at" column | a new column for a v0 metric; the existing five signals suffice |
-| Board-level channel (Liaisely feature) | a native board feed | a Go-side feature; the Transport section is written to swap it in; the spec note is a separate Liaisely decision |
+| Board-level channel (board feature) | a native board feed | a Go-side feature; the Transport section is written to swap it in; the spec note is a separate board decision |
 
 **Considered, accepted as-is:**
 

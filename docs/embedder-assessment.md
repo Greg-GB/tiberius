@@ -105,7 +105,7 @@ sentence-transformers family runs on numpy-based tensor stacks — so the bare
 no-numpy environment gets no embedder, and **degraded mode stays exactly as
 today** (FTS + Jaccard, redistributed blend). The embedder exists only in
 full mode; its absence is indistinguishable from today's behavior in every
-environment. Fusion synergy: the LIA-1366 `rrf` knob is the natural landing
+environment. Fusion synergy: the `rrf` knob is the natural landing
 spot — a fourth signal that drops out structurally when absent (no
 redistribution); the weighted blend would need its own redistribution story,
 which is one more reason the embedder's home, if it lands, is rrf mode.
@@ -159,7 +159,7 @@ pluggable `Embedder` interface in retrieval.py (`encode(text) → vector`,
 fingerprint property); backend = optional onnxruntime import + user-provided
 model path in config; vectors in a nullable blob column beside `hrr_vector`,
 tagged with the model fingerprint; foreign vectors skipped, never crashing;
-an rrf-only signal (LIA-1366's dropout semantics); eval mode
+an rrf-only signal (mode-agnostic dropout semantics); eval mode
 `TIBERIUS_EVAL_EMBEDDER` + promotion of the 3 known-gaps cases on an @1-strict
 pass; docs: model provenance requirements + the rebuild discipline. No code
 beyond that interface until a trigger fires.

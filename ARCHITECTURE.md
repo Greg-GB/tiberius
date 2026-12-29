@@ -179,7 +179,7 @@ generation only — Jaccard/HRR still score the *original* query):
    optional temporal decay (`exp(−ln2 · age_days / half_life)`, off by
    default). The weighted blend can be swapped for reciprocal-rank fusion
    (`fusion: "rrf"` in the store-adjacent `pi.json` / the provider config —
-   LIA-1366, recorded in `eval/EXPERIMENTS.md`): rank each signal over the
+   recorded in `eval/EXPERIMENTS.md`): rank each signal over the
    pool, fuse by `Σ 1/(60+rank)`, then the same `× trust` × decay.
    Scale-free and unweighted; a signal that drops out (no numpy,
    `hrr_weight=0`) contributes no term — no weight redistribution. Default

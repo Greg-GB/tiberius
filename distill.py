@@ -9,7 +9,7 @@ The laws — every one shipped machinery, no new risk class (docs/distill.md):
 - User-invoked only. No hook, no schedule, no phone-home: the fetch is a
   read-only GET of the board's public notes face (a page of engine-authored
   notes; that face has no write routes at all), the same law as dream-share
-  (transport-only, survives any Liaisely upgrade).
+  (transport-only, survives any board upgrade).
 - Precision-first. Extraction reuses store.extract_statements — the shipped
   pattern set (narrow decision patterns anywhere in a line; broad
   sentence-anchored declaratives). A candidate that matches no pattern is

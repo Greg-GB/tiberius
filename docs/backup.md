@@ -55,7 +55,7 @@ not an error; a missing memory store is an error (`{"error": …}`, exit 1).
 ## Scheduled regime (`backup-sweep`)
 
 The `backup` verb is the manual surface; `backup-sweep` is the automatic one.
-The shape follows the cursus in-gateway precedent (LIA-1305, owner decision):
+The shape follows the cursus in-gateway precedent (owner decision):
 the policy lives in tested code and travels with it — no crontab, no host
 machinery, never fatal, the next tick retries.
 
@@ -96,7 +96,7 @@ agent is active) is the diagnosis surface for a wedged regime; running
 **What it survives:** container rebuilds (the dest sits on the store's own
 persistent volume) and store corruption (every snapshot is verified at
 creation and restores as a plain SQLite file). It does NOT survive box loss —
-the off-box copy (restic or a peer push) is the LIA-973 follow-up,
+the off-box copy (restic or a peer push) is a follow-up,
 deliberately not part of this regime.
 
 ## Restore
@@ -109,7 +109,7 @@ to a fresh path, then confirm the fact count (`stats`) and a sample query
 ## Non-goals
 
 - No off-box copy in the regime itself: the sweep backs up to the store's own
-  volume (§Scheduled regime); the remote copy is the LIA-973 follow-up.
+  volume (§Scheduled regime); the remote copy is a follow-up.
 - No compression or encryption: the copy is a byte-faithful SQLite file.
 - No cross-store bundling: `dream share export` is the curated, schema-versioned
   exchange between agents; `backup` is the raw, restorable snapshot of this store.

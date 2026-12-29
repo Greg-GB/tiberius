@@ -92,7 +92,7 @@ def _retriever(store: MemoryStore, db_path: str) -> FactRetriever:
     """Build a FactRetriever with the store-local retrieval config applied.
 
     Keys read: ``temporal_decay_half_life`` (days; 0 or absent = decay disabled,
-    the historical default) and ``fusion`` ("blend" | "rrf" — LIA-1366 score-fusion
+    the historical default) and ``fusion`` ("blend" | "rrf" — score-fusion
     experiment). Anything unparseable falls back to the default rather than failing
     the command."""
     cfg = _store_config(db_path)
@@ -565,12 +565,12 @@ def _backup(args: argparse.Namespace) -> int:
         return 1
 
 
-# --- backup-sweep: the scheduled half of the backup story (LIA-1342) ---------
+# --- backup-sweep: the scheduled half of the backup story --------------------
 # The `backup` verb is the manual surface; the sweep is the automatic one. The
 # pi extension calls it on session start and every settle (pi/index.ts); the
 # engine owns the whole regime — dest, interval, retention — so the policy is
 # testable in this suite and travels with the code (the cursus in-gateway
-# precedent, LIA-1305: no host machinery, never fatal, the next tick retries).
+# precedent: no host machinery, never fatal, the next tick retries).
 
 BACKUP_DEFAULT_INTERVAL_HOURS = 24.0
 BACKUP_DEFAULT_KEEP = 14
@@ -589,8 +589,8 @@ def _backup_regime(args: argparse.Namespace, mem_src: Path) -> tuple[Path, float
 
     Defaults (docs/backup.md §Scheduled regime): dest = ``<store dir>/backups``
     — the store's own volume, which survives container rebuilds and store
-    corruption but NOT box loss (the off-box copy is the restic follow-up,
-    LIA-973); interval 24 h; keep the newest 14 snapshots per kind."""
+    corruption but NOT box loss (the off-box copy is the restic follow-up);
+    interval 24 h; keep the newest 14 snapshots per kind."""
     cfg = _store_config(str(mem_src))
     dest_s = _first_present(getattr(args, "dest", None),
                             os.environ.get("TIBERIUS_BACKUP_DEST"),

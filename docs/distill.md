@@ -20,7 +20,7 @@ class:
   read-only GET of the board's public notes face (`GET
   /api/v1/boards/{key}/notes` — a page of engine-authored notes; that face has
   no write routes at all). Transport-only, the same law as
-  [dream-share](dream-share.md): it survives any Liaisely upgrade.
+  [dream-share](dream-share.md): it survives any board upgrade.
 - **Precision-first.** Extraction reuses `store.extract_statements` — the
   v0.8.0 pattern set (narrow decision patterns anywhere in a line; broad
   sentence-anchored declaratives, [docs/auto-extract.md](auto-extract.md)). A
