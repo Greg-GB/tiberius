@@ -1,8 +1,15 @@
-# Optional local hook: run the leak scanner against the staged snapshot
-# before each commit — leaks get caught before they exist, not in CI.
-# Install once:  pip install pre-commit && pre-commit install
+# Optional local hooks: run the leak scanner before each commit. Two vectors,
+# two hooks — the staged-files scan cannot see a commit message (a message is
+# not a tracked file), so the message gets its own commit-msg-stage pass.
+# Install once:
+#   pip install pre-commit
+#   pre-commit install                         # staged-files hook
+#   pre-commit install --hook-type commit-msg  # commit-message hook
 # CI runs the full-tree scan regardless (scripts/leak-scan.sh in
-# .github/workflows/tests.yml); this hook is the early-warning version.
+# .github/workflows/tests.yml); these hooks are the early-warning version.
+# Boundary: a local hook cannot gate the pull-request body (it lives on the
+# forge, not in git) — that vector stays human-reviewed unless a CI step is
+# added later.
 repos:
   - repo: local
     hooks:
@@ -11,3 +18,9 @@ repos:
         entry: bash scripts/leak-scan.sh --staged
         language: system
         pass_filenames: false
+        stages: [pre-commit]
+      - id: leak-scan-commit-msg
+        name: leak scan (commit message)
+        entry: bash scripts/leak-scan.sh --commit-msg
+        language: system
+        stages: [commit-msg]

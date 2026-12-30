@@ -30,8 +30,13 @@ suite on 3.12–3.14; Ubuntu 24.04 only (Windows is not exercised in CI).
 - **Leak scan**: `bash scripts/leak-scan.sh` (CI runs it on every push).
   Beyond private IPs and secret shapes it flags internal references (board
   ticket keys, store fact ids, board names), so keep those out of code, docs,
-  and tests. Optional: `pip install pre-commit && pre-commit install` wires
-  the staged-files variant (`scripts/leak-scan.sh --staged`) into your commits.
+  and tests. Optional: `pip install pre-commit`, then `pre-commit install`
+  wires the staged-files scan (`scripts/leak-scan.sh --staged`) into commits.
+  A commit message is not a tracked file, so the staged scan cannot see it;
+  `pre-commit install --hook-type commit-msg` adds the commit-message scan
+  (`scripts/leak-scan.sh --commit-msg`) for that. A local hook cannot gate
+  the pull-request body (it lives on the forge); that vector stays
+  human-reviewed.
 - **Provider** tests import Hermes core (`agent`, `hermes_cli`, ...) and only
   run in an environment where Hermes is installed; `tests/conftest.py` skips
   their collection outside one, so the plain command above stays green.
